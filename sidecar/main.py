@@ -157,6 +157,31 @@ def detect_device() -> Tuple[str, str]:
     return "cpu", ""
 
 
+def _check_model_deps(spec: ModelSpec) -> None:
+    if "siglip" not in spec.arch.lower():
+        return
+    missing_pkgs: List[str] = []
+    for mod_name, pkg_name in (
+        ("transformers", "transformers"),
+        ("sentencepiece", "sentencepiece"),
+        ("google.protobuf", "protobuf"),
+    ):
+        try:
+            __import__(mod_name)
+        except ImportError:
+            missing_pkgs.append(pkg_name)
+    if missing_pkgs:
+        raise HTTPException(
+            status_code=424,
+            detail={
+                "code": "missing_model_deps",
+                "model_id": spec.id,
+                "missing": missing_pkgs,
+                "message": f"{spec.display_name} requires Python packages ({', '.join(missing_pkgs)}).",
+            },
+        )
+
+
 def is_model_cached(spec: ModelSpec) -> bool:
     """Checks whether model weights exist locally without initiating any download."""
     try:
@@ -171,7 +196,12 @@ def is_model_cached(spec: ModelSpec) -> bool:
 
             repo_id = hf_hub.rstrip("/")
             hub_cache = os.environ.get("HF_HUB_CACHE") or None
-            for fname in ("open_clip_pytorch_model.bin", "open_clip_model.safetensors", "pytorch_model.bin"):
+            for fname in (
+                "open_clip_pytorch_model.bin",
+                "open_clip_model.safetensors",
+                "pytorch_model.bin",
+                "model.safetensors",
+            ):
                 hit = try_to_load_from_cache(repo_id=repo_id, filename=fname, cache_dir=hub_cache)
                 if isinstance(hit, str) and Path(hit).exists():
                     return True
@@ -261,6 +291,8 @@ class ModelBackend:
 
             import open_clip  # type: ignore
             import torch  # type: ignore
+
+            _check_model_deps(spec)
 
             # Monitor cache directories growth in background while downloading weights
             # so the UI progress bar advances smoothly with live MB/s during fetches.
@@ -531,11 +563,20 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
     @app.post("/models/load")
     def load_model(req: LoadModelRequest) -> Dict[str, Any]:
         spec = resolve_model_spec(req.model_id, req.arch, req.pretrained)
-        return be.load(spec, allow_download=req.allow_download)
+        try:
+            return be.load(spec, allow_download=req.allow_download)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail={"code": "model_load_failed", "model_id": spec.id, "message": str(exc)},
+            ) from exc
 
     @app.post("/models/download")
     def download_model(req: LoadModelRequest) -> StreamingResponse:
         spec = resolve_model_spec(req.model_id, req.arch, req.pretrained)
+        _check_model_deps(spec)
         if not req.allow_download and not is_model_cached(spec):
             raise HTTPException(
                 status_code=409,
