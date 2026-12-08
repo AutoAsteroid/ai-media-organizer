@@ -236,4 +236,20 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	if recWrongWS.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for mismatched workspace ID, got %d", recWrongWS.Code)
 	}
+
+	// RenameWorkspace updates the display name cleanly and DeleteWorkspace removes it.
+	if _, err := svc.RenameWorkspace(ws.ID, "   "); err == nil {
+		t.Fatal("expected empty RenameWorkspace name to fail")
+	}
+	renamed, err := svc.RenameWorkspace(ws.ID, "Renamed Library")
+	if err != nil || renamed.Name != "Renamed Library" || renamed.CreatedAt == "" {
+		t.Fatalf("RenameWorkspace: %+v err=%v", renamed, err)
+	}
+	if err := svc.DeleteWorkspace(ws.ID); err != nil {
+		t.Fatalf("DeleteWorkspace: %v", err)
+	}
+	remaining, err := svc.ListWorkspaces()
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected 0 workspaces after delete, got %+v err=%v", remaining, err)
+	}
 }

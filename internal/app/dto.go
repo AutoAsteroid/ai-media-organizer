@@ -1,6 +1,8 @@
 package app
 
 import (
+	"time"
+
 	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
@@ -33,6 +35,8 @@ type WorkspaceDTO struct {
 	PerceptualThreshold int      `json:"perceptual_threshold"`
 	SimilarityPercent   int      `json:"similarity_percent"`
 	AIModel             string   `json:"ai_model"`
+	CreatedAt           string   `json:"created_at"`
+	UpdatedAt           string   `json:"updated_at"`
 }
 
 // CreateWorkspaceRequest specifies fields when creating a new workspace.
@@ -226,5 +230,7 @@ func workspaceToDTO(w db.Workspace) WorkspaceDTO {
 		PerceptualThreshold: w.PerceptualThreshold,
 		SimilarityPercent:   scanner.MaxHammingToSimilarityPercent(w.PerceptualThreshold),
 		AIModel:             w.AIModel,
+		CreatedAt:           w.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:           w.UpdatedAt.Format(time.RFC3339),
 	}
 }

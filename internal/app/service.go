@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -316,7 +317,11 @@ func (s *Service) ListWorkspaces() ([]WorkspaceDTO, error) {
 
 // CreateWorkspace creates and persists a new organizing workspace.
 func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, error) {
-	ws := repo.DefaultWorkspace(req.Name, req.SourcePaths, req.DestinationPath)
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return WorkspaceDTO{}, errors.New("app: workspace name is required")
+	}
+	ws := repo.DefaultWorkspace(name, req.SourcePaths, req.DestinationPath)
 	ws.IndexExistingDest = req.IndexExistingDest
 	if req.ApplyMode != "" {
 		ws.ApplyMode = db.ApplyMode(req.ApplyMode)
@@ -335,13 +340,35 @@ func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, err
 	return workspaceToDTO(created), nil
 }
 
+// RenameWorkspace updates a workspace's display name cleanly without altering paths or thresholds.
+func (s *Service) RenameWorkspace(workspaceID, name string) (WorkspaceDTO, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return WorkspaceDTO{}, errors.New("app: workspace name is required")
+	}
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return WorkspaceDTO{}, err
+	}
+	ws.Name = trimmed
+	if err := s.repo.UpdateWorkspace(s.bgCtx(), ws); err != nil {
+		return WorkspaceDTO{}, err
+	}
+	s.invalidateSession(ws.ID)
+	return workspaceToDTO(ws), nil
+}
+
 // UpdateWorkspace saves updated paths, weights, and thresholds.
 func (s *Service) UpdateWorkspace(dto WorkspaceDTO) (WorkspaceDTO, error) {
+	name := strings.TrimSpace(dto.Name)
+	if name == "" {
+		return WorkspaceDTO{}, errors.New("app: workspace name is required")
+	}
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), dto.ID)
 	if err != nil {
 		return WorkspaceDTO{}, err
 	}
-	ws.Name = dto.Name
+	ws.Name = name
 	ws.SourcePaths = dto.SourcePaths
 	ws.DestinationPath = dto.DestinationPath
 	ws.IndexExistingDest = dto.IndexExistingDest
