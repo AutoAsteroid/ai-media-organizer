@@ -1,0 +1,856 @@
+// Package app provides the Wails-bound backend service orchestrating workspaces,
+// scanning, consent-gated AI sidecar management, virtual classification, and disk fsops.
+package app
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/fsops"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
+)
+
+// EventEmitter delivers background progress events (e.g., Wails runtime EventsEmit).
+type EventEmitter func(event string, data any)
+
+// DirPickerFn opens a native OS folder selection dialog.
+type DirPickerFn func(ctx context.Context, title string) (string, error)
+
+// Service exposes all desktop application capabilities for Wails IPC and tests.
+type Service struct {
+	ctx          context.Context
+	store        *db.Store
+	repo         *repo.Repo
+	thumbBaseDir string
+	sidecarMgr   *ai.SidecarManager
+	emit         EventEmitter
+	pickDir      DirPickerFn
+
+	mu             sync.Mutex
+	embedder       ai.Embedder
+	modelManager   ai.ModelManager
+	sidecarErr     string
+	sessions       map[string]*classifier.Session
+	videoKeyframes map[string]map[string][]string
+}
+
+// ServiceConfig configures Service dependencies.
+type ServiceConfig struct {
+	Store        *db.Store
+	ThumbBaseDir string
+	SidecarCfg   ai.SidecarConfig
+	Emitter      EventEmitter
+	DirPicker    DirPickerFn
+	Embedder     ai.Embedder     // Optional override for testing
+	ModelManager ai.ModelManager // Optional override for testing
+}
+
+// NewService constructs a Service backed by cfg.Store.
+func NewService(cfg ServiceConfig) *Service {
+	thumbDir := cfg.ThumbBaseDir
+	if thumbDir == "" {
+		thumbDir = DefaultThumbBaseDir()
+	}
+	emit := cfg.Emitter
+	if emit == nil {
+		emit = func(string, any) {}
+	}
+	s := &Service{
+		store:          cfg.Store,
+		repo:           repo.New(cfg.Store),
+		thumbBaseDir:   thumbDir,
+		sidecarMgr:     ai.NewSidecarManager(cfg.SidecarCfg),
+		emit:           emit,
+		pickDir:        cfg.DirPicker,
+		embedder:       cfg.Embedder,
+		modelManager:   cfg.ModelManager,
+		sessions:       make(map[string]*classifier.Session),
+		videoKeyframes: make(map[string]map[string][]string),
+	}
+	return s
+}
+
+// Startup records the Wails lifecycle context and probes the Python sidecar
+// non-fatally so missing Python deps surface as a helpful UI banner.
+func (s *Service) Startup(ctx context.Context) {
+	s.ctx = ctx
+	go func() {
+		_, _ = s.EnsureSidecarStarted()
+	}()
+}
+
+// Shutdown cleanly terminates the managed Python sidecar and closes SQLite.
+func (s *Service) Shutdown(ctx context.Context) {
+	if s.sidecarMgr != nil {
+		_ = s.sidecarMgr.Stop(ctx)
+	}
+	if s.store != nil {
+		_ = s.store.Close()
+	}
+}
+
+func (s *Service) bgCtx() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
+
+// PickDirectory opens the OS directory picker dialog if configured.
+func (s *Service) PickDirectory(title string) (string, error) {
+	if s.pickDir == nil {
+		return "", errors.New("app: directory picker unavailable")
+	}
+	return s.pickDir(s.bgCtx(), title)
+}
+
+// EnsureSidecarStarted starts the managed Python FastAPI sidecar if not already running.
+func (s *Service) EnsureSidecarStarted() (ai.SidecarStatus, error) {
+	s.mu.Lock()
+	emb := s.embedder
+	s.mu.Unlock()
+
+	if emb != nil {
+		st, err := emb.Health(s.bgCtx())
+		if err == nil {
+			s.mu.Lock()
+			s.sidecarErr = ""
+			s.mu.Unlock()
+			return st, nil
+		}
+	}
+
+	client, err := s.sidecarMgr.Start(s.bgCtx())
+	if err != nil {
+		s.mu.Lock()
+		s.sidecarErr = err.Error()
+		s.mu.Unlock()
+		return ai.SidecarStatus{}, err
+	}
+
+	st, err := client.Health(s.bgCtx())
+	s.mu.Lock()
+	if err != nil {
+		s.sidecarErr = err.Error()
+	} else {
+		s.embedder = client
+		s.modelManager = client
+		s.sidecarErr = ""
+	}
+	s.mu.Unlock()
+	s.emit("sidecar:status", st)
+	return st, err
+}
+
+// GetSystemHealth returns ffmpeg availability, sidecar/GPU device status, and
+// the public AI model catalog with local cache flags.
+func (s *Service) GetSystemHealth() SystemHealth {
+	ff := scanner.CheckFFmpeg("", "")
+	health := SystemHealth{
+		FFmpeg:     ff,
+		SetupGuide: ai.SetupInstructions(ai.DefaultSidecarConfig("").SidecarDir),
+		Catalog:    ai.CatalogModels(),
+	}
+
+	s.mu.Lock()
+	emb := s.embedder
+	mgr := s.modelManager
+	errMsg := s.sidecarErr
+	s.mu.Unlock()
+
+	if emb != nil {
+		if st, err := emb.Health(s.bgCtx()); err == nil {
+			health.SidecarAvailable = true
+			health.SidecarStatus = st
+			if mgr != nil {
+				if models, err := mgr.ListModels(s.bgCtx()); err == nil && len(models) > 0 {
+					health.Catalog = models
+				}
+			}
+			return health
+		} else {
+			errMsg = err.Error()
+		}
+	}
+	health.SidecarError = errMsg
+	return health
+}
+
+// EnsureModel loads modelID, returning ai.ErrConsentRequired if weights are not cached
+// locally and allowDownload is false. When allowDownload is true, streams live
+// progress events on "model:download" for the UI loading bar.
+func (s *Service) EnsureModel(modelID string, allowDownload bool) error {
+	s.mu.Lock()
+	mgr := s.modelManager
+	s.mu.Unlock()
+	if mgr == nil {
+		if _, err := s.EnsureSidecarStarted(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		mgr = s.modelManager
+		s.mu.Unlock()
+	}
+	if mgr == nil {
+		return ai.ErrSidecarDepsMissing
+	}
+
+	return mgr.EnsureModel(s.bgCtx(), modelID, allowDownload, func(p ai.ModelDownloadProgress) {
+		s.emit("model:download", p)
+	})
+}
+
+// GetModelDownloadStatus returns the latest non-blocking download/load progress.
+func (s *Service) GetModelDownloadStatus() (ai.ModelDownloadProgress, error) {
+	s.mu.Lock()
+	mgr := s.modelManager
+	s.mu.Unlock()
+	if mgr == nil {
+		return ai.ModelDownloadProgress{Phase: "idle"}, nil
+	}
+	return mgr.DownloadStatus(s.bgCtx())
+}
+
+// ListWorkspaces returns all saved workspaces.
+func (s *Service) ListWorkspaces() ([]WorkspaceDTO, error) {
+	list, err := s.repo.ListWorkspaces(s.bgCtx())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]WorkspaceDTO, 0, len(list))
+	for _, w := range list {
+		out = append(out, workspaceToDTO(w))
+	}
+	return out, nil
+}
+
+// CreateWorkspace creates and persists a new organizing workspace.
+func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, error) {
+	ws := repo.DefaultWorkspace(req.Name, req.SourcePaths, req.DestinationPath)
+	ws.IndexExistingDest = req.IndexExistingDest
+	if req.ApplyMode != "" {
+		ws.ApplyMode = db.ApplyMode(req.ApplyMode)
+	}
+	if req.MaxDepth > 0 {
+		ws.MaxDepth = req.MaxDepth
+	}
+	if req.AIModel != "" {
+		ws.AIModel = req.AIModel
+	}
+	created, err := s.repo.CreateWorkspace(s.bgCtx(), ws)
+	if err != nil {
+		return WorkspaceDTO{}, err
+	}
+	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), created.ID)
+	return workspaceToDTO(created), nil
+}
+
+// UpdateWorkspace saves updated paths, weights, and thresholds.
+func (s *Service) UpdateWorkspace(dto WorkspaceDTO) (WorkspaceDTO, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), dto.ID)
+	if err != nil {
+		return WorkspaceDTO{}, err
+	}
+	ws.Name = dto.Name
+	ws.SourcePaths = dto.SourcePaths
+	ws.DestinationPath = dto.DestinationPath
+	ws.IndexExistingDest = dto.IndexExistingDest
+	if dto.ApplyMode != "" {
+		ws.ApplyMode = db.ApplyMode(dto.ApplyMode)
+	}
+	if dto.MaxDepth > 0 {
+		ws.MaxDepth = dto.MaxDepth
+	}
+	ws.WImg = dto.WImg
+	ws.WText = dto.WText
+	ws.MinConfidence = dto.MinConfidence
+	ws.MinMargin = dto.MinMargin
+	if dto.SimilarityPercent > 0 || dto.PerceptualThreshold == 0 {
+		ws.PerceptualThreshold = scanner.SimilarityPercentToMaxHamming(dto.SimilarityPercent)
+	} else {
+		ws.PerceptualThreshold = dto.PerceptualThreshold
+	}
+	if dto.AIModel != "" {
+		ws.AIModel = dto.AIModel
+	}
+	if err := s.repo.UpdateWorkspace(s.bgCtx(), ws); err != nil {
+		return WorkspaceDTO{}, err
+	}
+	s.invalidateSession(ws.ID)
+	return workspaceToDTO(ws), nil
+}
+
+// DeleteWorkspace removes a workspace and all its SQLite records.
+func (s *Service) DeleteWorkspace(workspaceID string) error {
+	s.invalidateSession(workspaceID)
+	return s.repo.DeleteWorkspace(s.bgCtx(), workspaceID)
+}
+
+// ScanWorkspace runs file discovery, hashing, thumbnailing, and duplicate detection.
+func (s *Service) ScanWorkspace(workspaceID string) (scanner.ScanResult, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return scanner.ScanResult{}, err
+	}
+	cfg := scanner.DefaultConfig(ws.ID)
+	cfg.ThumbnailDir = filepath.Join(s.thumbBaseDir, ws.ID)
+	cfg.Perceptual.MaxHamming = ws.PerceptualThreshold
+	cfg.ProgressFn = func(p scanner.ScanProgress) {
+		s.emit("scan:progress", p)
+	}
+
+	res, err := scanner.New(s.repo, cfg).ScanWorkspace(s.bgCtx(), ws)
+	if err != nil {
+		return res, err
+	}
+
+	s.mu.Lock()
+	s.videoKeyframes[ws.ID] = res.VideoKeyframes
+	s.mu.Unlock()
+	s.invalidateSession(ws.ID)
+	return res, nil
+}
+
+// EmbedWorkspace computes media embeddings (using 3-frame averaging for videos)
+// and Mode A folder text vectors, requiring the requested model to already be loaded
+// or cached (or previously consented via EnsureModel).
+func (s *Service) EmbedWorkspace(workspaceID, modelID string, allowDownload bool) (ai.EmbedSummary, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return ai.EmbedSummary{}, err
+	}
+	if modelID == "" {
+		modelID = ws.AIModel
+	}
+	if err := s.EnsureModel(modelID, allowDownload); err != nil {
+		return ai.EmbedSummary{}, err
+	}
+
+	s.mu.Lock()
+	emb := s.embedder
+	kfs := s.videoKeyframes[ws.ID]
+	s.mu.Unlock()
+
+	sum, err := ai.EmbedWorkspaceMedia(s.bgCtx(), s.repo, emb, ws.ID, kfs, ai.EmbedOptions{
+		ModelID: modelID,
+		ProgressFn: func(p ai.EmbedProgress) {
+			s.emit("embed:progress", p)
+		},
+	})
+	if err != nil {
+		return sum, err
+	}
+
+	if _, err := ai.EmbedFolderTexts(s.bgCtx(), s.repo, emb, ws.ID, modelID, false); err != nil {
+		return sum, err
+	}
+	s.invalidateSession(ws.ID)
+	return sum, nil
+}
+
+// GetDuplicateGroups returns enriched exact and/or perceptual duplicate groups.
+func (s *Service) GetDuplicateGroups(workspaceID, groupType string) ([]DuplicateGroupDTO, error) {
+	items, err := s.repo.ListMediaItems(s.bgCtx(), db.MediaFilter{WorkspaceID: workspaceID})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]db.MediaItem, len(items))
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+
+	groups, err := s.repo.ListDuplicateGroups(s.bgCtx(), workspaceID, db.DuplicateGroupType(groupType), false)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]DuplicateGroupDTO, 0, len(groups))
+	for _, g := range groups {
+		keeperID := ""
+		if g.Group.KeeperMediaID != nil {
+			keeperID = *g.Group.KeeperMediaID
+		}
+		dto := DuplicateGroupDTO{
+			ID:            g.Group.ID,
+			GroupType:     string(g.Group.GroupType),
+			SignatureKey:  g.Group.SignatureKey,
+			KeeperMediaID: keeperID,
+			Resolved:      g.Group.Resolved,
+			Members:       make([]DuplicateMemberDTO, 0, len(g.Members)),
+		}
+		for _, m := range g.Members {
+			it, ok := byID[m.MediaID]
+			if !ok {
+				continue
+			}
+			w, h := 0, 0
+			if it.Width != nil {
+				w = *it.Width
+			}
+			if it.Height != nil {
+				h = *it.Height
+			}
+			dateStr := it.FileModifiedAt.Format(time.RFC3339)
+			if it.ExifTakenAt != nil {
+				dateStr = it.ExifTakenAt.Format(time.RFC3339)
+			}
+			dto.Members = append(dto.Members, DuplicateMemberDTO{
+				MediaID:               it.ID,
+				Filename:              it.Filename,
+				SourcePath:            it.SourcePath,
+				MediaType:             string(it.MediaType),
+				IsDestinationExisting: it.IsDestinationExisting,
+				SizeBytes:             it.SizeBytes,
+				Width:                 w,
+				Height:                h,
+				DateISO:               dateStr,
+				ThumbURL:              ThumbURL(workspaceID, it.ThumbPath),
+				DistanceToKeeper:      m.DistanceToKeeper,
+				Decision:              string(m.Decision),
+			})
+		}
+		out = append(out, dto)
+	}
+	return out, nil
+}
+
+// RecomputePerceptualDuplicates re-clusters already-scanned images/GIFs in SQLite
+// at the user's selected 0-100% similarity slider setting.
+func (s *Service) RecomputePerceptualDuplicates(workspaceID string, similarityPercent int) ([]DuplicateGroupDTO, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ws.PerceptualThreshold = scanner.SimilarityPercentToMaxHamming(similarityPercent)
+	_ = s.repo.UpdateWorkspace(s.bgCtx(), ws)
+
+	cfg := scanner.DefaultConfig(ws.ID)
+	_, err = scanner.New(s.repo, cfg).RecomputePerceptualDuplicates(s.bgCtx(), ws.ID, scanner.PerceptualConfig{
+		SimilarityPercent:      &similarityPercent,
+		Mode:                   scanner.MatchBothAverage,
+		ExcludeExactDuplicates: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetDuplicateGroups(workspaceID, string(db.DuplicateGroupPerceptual))
+}
+
+// SetDuplicateMemberDecision updates keep/quarantine decision for a duplicate member.
+func (s *Service) SetDuplicateMemberDecision(groupID, mediaID, decision string) error {
+	return s.repo.SetDuplicateMemberDecision(s.bgCtx(), groupID, mediaID, db.DuplicateDecision(decision))
+}
+
+// QuarantineDuplicates moves selected duplicate media items (and companion sidecars)
+// into <destination>/_Duplicates/ and refreshes duplicate group resolution state.
+func (s *Service) QuarantineDuplicates(workspaceID string, mediaIDs []string) (fsops.BatchResult, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return fsops.BatchResult{}, err
+	}
+	plan, err := fsops.PlanQuarantine(s.bgCtx(), s.repo, ws, mediaIDs, nil)
+	if err != nil {
+		return fsops.BatchResult{}, err
+	}
+	res, err := fsops.ExecuteQuarantine(s.bgCtx(), s.repo, plan, nil)
+	if err != nil {
+		return res, err
+	}
+	s.invalidateSession(ws.ID)
+	return res, nil
+}
+
+// PurgeQuarantine permanently removes quarantined duplicate files after confirmation.
+func (s *Service) PurgeQuarantine(workspaceID string, confirmed bool) (fsops.PurgeResult, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return fsops.PurgeResult{}, err
+	}
+	return fsops.PurgeQuarantine(s.bgCtx(), s.repo, ws, confirmed)
+}
+
+// GetWorkspaceView returns the current virtual tree, rules, and organizer grid items.
+func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), ws.ID)
+
+	folders, err := s.repo.ListFolders(s.bgCtx(), ws.ID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	rules, err := s.repo.ListRules(s.bgCtx(), ws.ID, "")
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+
+	isDest := false
+	items, err := s.repo.ListMediaItems(s.bgCtx(), db.MediaFilter{
+		WorkspaceID:           ws.ID,
+		Status:                db.MediaStatusActive,
+		IsDestinationExisting: &isDest,
+	})
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+
+	assigns, err := s.repo.ListAssignments(s.bgCtx(), db.AssignmentFilter{WorkspaceID: ws.ID})
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	assignByMedia := make(map[string]db.Assignment, len(assigns))
+	for _, a := range assigns {
+		assignByMedia[a.MediaID] = a
+	}
+
+	embs, err := s.repo.ListWorkspaceEmbeddings(s.bgCtx(), ws.ID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	hasEmb := make(map[string]bool, len(embs))
+	for _, e := range embs {
+		hasEmb[e.MediaID] = true
+	}
+
+	countByFolder := make(map[string]int)
+	bySource := make(map[string]int)
+	itemDTOs := make([]OrganizerItemDTO, 0, len(items))
+	for _, it := range items {
+		a := assignByMedia[it.ID]
+		fid := ""
+		if a.FolderID != nil {
+			fid = *a.FolderID
+			countByFolder[fid]++
+		}
+		if a.Source != "" {
+			bySource[string(a.Source)]++
+		} else {
+			bySource["unassigned"]++
+		}
+		w, h := 0, 0
+		if it.Width != nil {
+			w = *it.Width
+		}
+		if it.Height != nil {
+			h = *it.Height
+		}
+		dateStr := it.FileModifiedAt.Format(time.RFC3339)
+		if it.ExifTakenAt != nil {
+			dateStr = it.ExifTakenAt.Format(time.RFC3339)
+		}
+		itemDTOs = append(itemDTOs, OrganizerItemDTO{
+			MediaID:         it.ID,
+			Filename:        it.Filename,
+			Extension:       it.Extension,
+			SourcePath:      it.SourcePath,
+			MediaType:       string(it.MediaType),
+			SizeBytes:       it.SizeBytes,
+			Width:           w,
+			Height:          h,
+			DateISO:         dateStr,
+			ThumbURL:        ThumbURL(ws.ID, it.ThumbPath),
+			FolderID:        fid,
+			Source:          string(a.Source),
+			Confidence:      a.Confidence,
+			Margin:          a.Margin,
+			IsSeed:          a.IsSeed,
+			IsLocked:        a.IsLocked,
+			ProposedRelPath: a.ProposedRelPath,
+			HasEmbedding:    hasEmb[it.ID],
+		})
+	}
+
+	relPaths := classifier.BuildFolderPaths(folders)
+	folderDTOs := make([]FolderDTO, 0, len(folders))
+	for _, f := range folders {
+		pid := ""
+		if f.ParentID != nil {
+			pid = *f.ParentID
+		}
+		folderDTOs = append(folderDTOs, FolderDTO{
+			ID:          f.ID,
+			ParentID:    pid,
+			Name:        f.Name,
+			Description: f.Description,
+			Depth:       f.Depth,
+			SortOrder:   f.SortOrder,
+			IsSystem:    f.IsSystem,
+			HasTextVec:  len(f.TextVector) > 0,
+			HasCentroid: len(f.ImageCentroid) > 0,
+			SeedCount:   f.SeedCount,
+			ItemCount:   countByFolder[f.ID],
+			RelPath:     relPaths[f.ID],
+		})
+	}
+
+	ruleDTOs := make([]RuleDTO, 0, len(rules))
+	for _, ru := range rules {
+		ruleDTOs = append(ruleDTOs, RuleDTO{
+			ID:               ru.ID,
+			FolderID:         ru.FolderID,
+			Priority:         ru.Priority,
+			Enabled:          ru.Enabled,
+			Extensions:       ru.Extensions,
+			FilenameRegex:    ru.FilenameRegex,
+			MinWidth:         ru.MinWidth,
+			MaxWidth:         ru.MaxWidth,
+			MinHeight:        ru.MinHeight,
+			MaxHeight:        ru.MaxHeight,
+			DateSubfolderFmt: ru.DateSubfolderFmt,
+		})
+	}
+
+	return WorkspaceViewDTO{
+		Workspace:  workspaceToDTO(ws),
+		Folders:    folderDTOs,
+		Rules:      ruleDTOs,
+		Items:      itemDTOs,
+		BySource:   bySource,
+		TotalItems: len(itemDTOs),
+	}, nil
+}
+
+// CreateFolder adds a virtual category node to the workspace tree.
+func (s *Service) CreateFolder(workspaceID, parentID, name, description string) (FolderDTO, error) {
+	var pid *string
+	if parentID != "" {
+		pid = &parentID
+	}
+	f, err := s.repo.CreateFolder(s.bgCtx(), db.Folder{
+		WorkspaceID: workspaceID,
+		ParentID:    pid,
+		Name:        name,
+		Description: description,
+	})
+	if err != nil {
+		return FolderDTO{}, err
+	}
+	s.invalidateSession(workspaceID)
+	return FolderDTO{
+		ID:          f.ID,
+		ParentID:    parentID,
+		Name:        f.Name,
+		Description: f.Description,
+		Depth:       f.Depth,
+	}, nil
+}
+
+// RenameFolder updates a folder's name and description (clearing stale text_vector if changed).
+func (s *Service) RenameFolder(workspaceID, folderID, name, description string) error {
+	f, err := s.repo.GetFolder(s.bgCtx(), folderID)
+	if err != nil {
+		return err
+	}
+	if f.Name != name || f.Description != description {
+		f.TextVector = nil
+		f.TextVectorModel = ""
+	}
+	f.Name = name
+	f.Description = description
+	if err := s.repo.UpdateFolder(s.bgCtx(), f); err != nil {
+		return err
+	}
+	s.invalidateSession(workspaceID)
+	return nil
+}
+
+// DeleteFolder deletes a virtual category node and its children/rules.
+func (s *Service) DeleteFolder(workspaceID, folderID string) error {
+	if err := s.repo.DeleteFolder(s.bgCtx(), folderID); err != nil {
+		return err
+	}
+	s.invalidateSession(workspaceID)
+	return nil
+}
+
+// ImportDestinationTree imports an existing destination directory hierarchy.
+func (s *Service) ImportDestinationTree(workspaceID string, maxDepth int, seedFromExisting bool) (classifier.ImportResult, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return classifier.ImportResult{}, err
+	}
+	res, err := classifier.ImportDestinationTree(s.bgCtx(), s.repo, ws, classifier.ImportOptions{
+		MaxDepth:              maxDepth,
+		SkipHidden:            true,
+		SeedFromExistingFiles: seedFromExisting,
+	})
+	s.invalidateSession(workspaceID)
+	return res, err
+}
+
+// CreateRule attaches a deterministic routing rule to a folder.
+func (s *Service) CreateRule(req SaveRuleRequest) (RuleDTO, error) {
+	if req.Priority == 0 {
+		req.Priority = 100
+	}
+	// Validate regex early so invalid patterns surface cleanly in the UI.
+	if _, err := classifier.CompileRules([]db.FolderRule{{
+		ID:            "validate",
+		Enabled:       true,
+		FilenameRegex: req.FilenameRegex,
+	}}); err != nil {
+		return RuleDTO{}, err
+	}
+	ru, err := s.repo.CreateRule(s.bgCtx(), db.FolderRule{
+		WorkspaceID:      req.WorkspaceID,
+		FolderID:         req.FolderID,
+		Priority:         req.Priority,
+		Enabled:          true,
+		Extensions:       req.Extensions,
+		FilenameRegex:    req.FilenameRegex,
+		MinWidth:         req.MinWidth,
+		MaxWidth:         req.MaxWidth,
+		MinHeight:        req.MinHeight,
+		MaxHeight:        req.MaxHeight,
+		DateSubfolderFmt: req.DateSubfolderFmt,
+	})
+	if err != nil {
+		return RuleDTO{}, err
+	}
+	s.invalidateSession(req.WorkspaceID)
+	return RuleDTO{
+		ID:               ru.ID,
+		FolderID:         ru.FolderID,
+		Priority:         ru.Priority,
+		Enabled:          ru.Enabled,
+		Extensions:       ru.Extensions,
+		FilenameRegex:    ru.FilenameRegex,
+		MinWidth:         ru.MinWidth,
+		MaxWidth:         ru.MaxWidth,
+		MinHeight:        ru.MinHeight,
+		MaxHeight:        ru.MaxHeight,
+		DateSubfolderFmt: ru.DateSubfolderFmt,
+	}, nil
+}
+
+// DeleteRule removes a deterministic routing rule.
+func (s *Service) DeleteRule(workspaceID, ruleID string) error {
+	if err := s.repo.DeleteRule(s.bgCtx(), ruleID); err != nil {
+		return err
+	}
+	s.invalidateSession(workspaceID)
+	return nil
+}
+
+// ClassifyWorkspace runs deterministic rules + hierarchical vector classification
+// using live threshold/weight settings and returns the refreshed WorkspaceViewDTO.
+func (s *Service) ClassifyWorkspace(workspaceID string, req ClassifyRequest) (WorkspaceViewDTO, error) {
+	sess, ws, err := s.getSession(workspaceID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	opts := classifier.OptionsFromWorkspace(ws)
+	if req.WImg >= 0 {
+		opts.WImg = req.WImg
+	}
+	if req.WText >= 0 {
+		opts.WText = req.WText
+	}
+	if req.MinConfidence >= 0 {
+		opts.MinConfidence = req.MinConfidence
+	}
+	if req.MinMargin >= 0 {
+		opts.MinMargin = req.MinMargin
+	}
+	if req.MaxDepth > 0 {
+		opts.MaxDepth = req.MaxDepth
+	}
+	if _, err := sess.ClassifyAll(s.bgCtx(), opts); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	return s.GetWorkspaceView(workspaceID)
+}
+
+// AssignManual assigns mediaID to folderID, optionally marks it as a Mode B seed,
+// updates the folder centroid, and re-scores unlocked items live.
+func (s *Service) AssignManual(workspaceID, mediaID, folderID string, markAsSeed bool, req ClassifyRequest) (WorkspaceViewDTO, error) {
+	sess, ws, err := s.getSession(workspaceID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	opts := classifier.OptionsFromWorkspace(ws)
+	if req.MinConfidence >= 0 {
+		opts.MinConfidence = req.MinConfidence
+	}
+	if req.MinMargin >= 0 {
+		opts.MinMargin = req.MinMargin
+	}
+	if _, err := sess.AssignManual(s.bgCtx(), mediaID, folderID, markAsSeed, opts); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	return s.GetWorkspaceView(workspaceID)
+}
+
+// PlanApply generates a Dry-Run preview with collision auto-renames and companion sidecars.
+func (s *Service) PlanApply(workspaceID, mode string, skipReview bool) (fsops.DryRunPlan, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return fsops.DryRunPlan{}, err
+	}
+	return fsops.PlanApply(s.bgCtx(), s.repo, ws, fsops.ApplyOptions{
+		Mode:       db.ApplyMode(mode),
+		SkipReview: skipReview,
+	})
+}
+
+// ExecuteApply applies the planned disk Move/Copy operations with full Undo journaling.
+func (s *Service) ExecuteApply(workspaceID, mode string, skipReview bool) (fsops.BatchResult, error) {
+	plan, err := s.PlanApply(workspaceID, mode, skipReview)
+	if err != nil {
+		return fsops.BatchResult{}, err
+	}
+	return fsops.ExecuteApply(s.bgCtx(), s.repo, plan, func(p fsops.ExecProgress) {
+		s.emit("apply:progress", p)
+	})
+}
+
+// ListBatches lists Apply/Quarantine/Purge batches for the multi-batch Undo drawer.
+func (s *Service) ListBatches(workspaceID string) ([]db.ApplyBatch, error) {
+	return s.repo.ListBatches(s.bgCtx(), workspaceID)
+}
+
+// UndoBatch reverts a batch safely in reverse order and returns a detailed UndoSummary.
+func (s *Service) UndoBatch(workspaceID, batchID string) (fsops.UndoSummary, error) {
+	res, err := fsops.UndoBatch(s.bgCtx(), s.repo, batchID, func(p fsops.ExecProgress) {
+		s.emit("undo:progress", p)
+	})
+	s.invalidateSession(workspaceID)
+	return res, err
+}
+
+func (s *Service) getSession(workspaceID string) (*classifier.Session, db.Workspace, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return nil, db.Workspace{}, err
+	}
+	s.mu.Lock()
+	sess, ok := s.sessions[workspaceID]
+	s.mu.Unlock()
+	if ok {
+		return sess, ws, nil
+	}
+
+	sess, err = classifier.NewSession(s.bgCtx(), s.repo, ws)
+	if err != nil {
+		return nil, ws, err
+	}
+	s.mu.Lock()
+	s.sessions[workspaceID] = sess
+	s.mu.Unlock()
+	return sess, ws, nil
+}
+
+func (s *Service) invalidateSession(workspaceID string) {
+	s.mu.Lock()
+	delete(s.sessions, workspaceID)
+	s.mu.Unlock()
+}

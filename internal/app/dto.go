@@ -1,0 +1,177 @@
+package app
+
+import (
+	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
+)
+
+// SystemHealth reports runtime availability of ffmpeg, Python sidecar, and AI models.
+type SystemHealth struct {
+	FFmpeg           scanner.FFmpegStatus `json:"ffmpeg"`
+	SidecarAvailable bool                 `json:"sidecar_available"`
+	SidecarStatus    ai.SidecarStatus     `json:"sidecar_status"`
+	SidecarError     string               `json:"sidecar_error,omitempty"`
+	SetupGuide       string               `json:"setup_guide,omitempty"`
+	Catalog          []ai.ModelSpec       `json:"catalog"`
+}
+
+// WorkspaceDTO is the JSON-friendly representation of db.Workspace.
+type WorkspaceDTO struct {
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	SourcePaths         []string `json:"source_paths"`
+	DestinationPath     string   `json:"destination_path"`
+	IndexExistingDest   bool     `json:"index_existing_dest"`
+	ApplyMode           string   `json:"apply_mode"`
+	MaxDepth            int      `json:"max_depth"`
+	WImg                float64  `json:"w_img"`
+	WText               float64  `json:"w_text"`
+	MinConfidence       float64  `json:"min_confidence"`
+	MinMargin           float64  `json:"min_margin"`
+	PerceptualThreshold int      `json:"perceptual_threshold"`
+	SimilarityPercent   int      `json:"similarity_percent"`
+	AIModel             string   `json:"ai_model"`
+}
+
+// CreateWorkspaceRequest specifies fields when creating a new workspace.
+type CreateWorkspaceRequest struct {
+	Name              string   `json:"name"`
+	SourcePaths       []string `json:"source_paths"`
+	DestinationPath   string   `json:"destination_path"`
+	IndexExistingDest bool     `json:"index_existing_dest"`
+	ApplyMode         string   `json:"apply_mode"`
+	MaxDepth          int      `json:"max_depth"`
+	AIModel           string   `json:"ai_model"`
+}
+
+// DuplicateMemberDTO pairs a duplicate group member decision with media metadata and thumbnail URL.
+type DuplicateMemberDTO struct {
+	MediaID               string `json:"media_id"`
+	Filename              string `json:"filename"`
+	SourcePath            string `json:"source_path"`
+	MediaType             string `json:"media_type"`
+	IsDestinationExisting bool   `json:"is_destination_existing"`
+	SizeBytes             int64  `json:"size_bytes"`
+	Width                 int    `json:"width"`
+	Height                int    `json:"height"`
+	DateISO               string `json:"date_iso"`
+	ThumbURL              string `json:"thumb_url"`
+	DistanceToKeeper      int    `json:"distance_to_keeper"`
+	Decision              string `json:"decision"`
+}
+
+// DuplicateGroupDTO bundles a duplicate group with enriched member cards for the UI.
+type DuplicateGroupDTO struct {
+	ID            string               `json:"id"`
+	GroupType     string               `json:"group_type"`
+	SignatureKey  string               `json:"signature_key"`
+	KeeperMediaID string               `json:"keeper_media_id"`
+	Resolved      bool                 `json:"resolved"`
+	Members       []DuplicateMemberDTO `json:"members"`
+}
+
+// FolderDTO represents a category node in the left-pane virtual tree.
+type FolderDTO struct {
+	ID          string `json:"id"`
+	ParentID    string `json:"parent_id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Depth       int    `json:"depth"`
+	SortOrder   int    `json:"sort_order"`
+	IsSystem    bool   `json:"is_system"`
+	HasTextVec  bool   `json:"has_text_vec"`
+	HasCentroid bool   `json:"has_centroid"`
+	SeedCount   int    `json:"seed_count"`
+	ItemCount   int    `json:"item_count"`
+	RelPath     string `json:"rel_path"`
+}
+
+// RuleDTO represents a deterministic pre-AI routing rule attached to a folder.
+type RuleDTO struct {
+	ID               string   `json:"id"`
+	FolderID         string   `json:"folder_id"`
+	Priority         int      `json:"priority"`
+	Enabled          bool     `json:"enabled"`
+	Extensions       []string `json:"extensions"`
+	FilenameRegex    string   `json:"filename_regex"`
+	MinWidth         *int     `json:"min_width,omitempty"`
+	MaxWidth         *int     `json:"max_width,omitempty"`
+	MinHeight        *int     `json:"min_height,omitempty"`
+	MaxHeight        *int     `json:"max_height,omitempty"`
+	DateSubfolderFmt string   `json:"date_subfolder_fmt"`
+}
+
+// SaveRuleRequest creates a deterministic rule on a folder.
+type SaveRuleRequest struct {
+	WorkspaceID      string   `json:"workspace_id"`
+	FolderID         string   `json:"folder_id"`
+	Priority         int      `json:"priority"`
+	Extensions       []string `json:"extensions"`
+	FilenameRegex    string   `json:"filename_regex"`
+	MinWidth         *int     `json:"min_width,omitempty"`
+	MaxWidth         *int     `json:"max_width,omitempty"`
+	MinHeight        *int     `json:"min_height,omitempty"`
+	MaxHeight        *int     `json:"max_height,omitempty"`
+	DateSubfolderFmt string   `json:"date_subfolder_fmt"`
+}
+
+// OrganizerItemDTO represents a virtualized grid item combining MediaItem + Assignment.
+type OrganizerItemDTO struct {
+	MediaID         string  `json:"media_id"`
+	Filename        string  `json:"filename"`
+	Extension       string  `json:"extension"`
+	SourcePath      string  `json:"source_path"`
+	MediaType       string  `json:"media_type"`
+	SizeBytes       int64   `json:"size_bytes"`
+	Width           int     `json:"width"`
+	Height          int     `json:"height"`
+	DateISO         string  `json:"date_iso"`
+	ThumbURL        string  `json:"thumb_url"`
+	FolderID        string  `json:"folder_id"`
+	Source          string  `json:"source"` // "rule", "ai", "manual", "review", or ""
+	Confidence      float64 `json:"confidence"`
+	Margin          float64 `json:"margin"`
+	IsSeed          bool    `json:"is_seed"`
+	IsLocked        bool    `json:"is_locked"`
+	ProposedRelPath string  `json:"proposed_rel_path"`
+	HasEmbedding    bool    `json:"has_embedding"`
+}
+
+// ClassifyRequest passes live threshold/weight slider values from the UI.
+type ClassifyRequest struct {
+	WImg          float64 `json:"w_img"`
+	WText         float64 `json:"w_text"`
+	MinConfidence float64 `json:"min_confidence"`
+	MinMargin     float64 `json:"min_margin"`
+	MaxDepth      int     `json:"max_depth"`
+}
+
+// WorkspaceViewDTO is the complete snapshot rendered by the Split-Pane Organizer.
+type WorkspaceViewDTO struct {
+	Workspace  WorkspaceDTO       `json:"workspace"`
+	Folders    []FolderDTO        `json:"folders"`
+	Rules      []RuleDTO          `json:"rules"`
+	Items      []OrganizerItemDTO `json:"items"`
+	BySource   map[string]int     `json:"by_source"`
+	TotalItems int                `json:"total_items"`
+}
+
+func workspaceToDTO(w db.Workspace) WorkspaceDTO {
+	return WorkspaceDTO{
+		ID:                  w.ID,
+		Name:                w.Name,
+		SourcePaths:         w.SourcePaths,
+		DestinationPath:     w.DestinationPath,
+		IndexExistingDest:   w.IndexExistingDest,
+		ApplyMode:           string(w.ApplyMode),
+		MaxDepth:            w.MaxDepth,
+		WImg:                w.WImg,
+		WText:               w.WText,
+		MinConfidence:       w.MinConfidence,
+		MinMargin:           w.MinMargin,
+		PerceptualThreshold: w.PerceptualThreshold,
+		SimilarityPercent:   scanner.MaxHammingToSimilarityPercent(w.PerceptualThreshold),
+		AIModel:             w.AIModel,
+	}
+}

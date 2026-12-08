@@ -1,0 +1,195 @@
+package app_test
+
+import (
+	"context"
+	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/app"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+)
+
+type stubAI struct {
+	cached bool
+}
+
+func (s *stubAI) Health(ctx context.Context) (ai.SidecarStatus, error) {
+	return ai.SidecarStatus{Status: "ok", Device: "cpu", LoadedModel: "ViT-B-32", Dim: 3}, nil
+}
+
+func (s *stubAI) EmbedImages(ctx context.Context, paths []string) (ai.EmbeddingBatchResult, error) {
+	vecs := make([][]float32, len(paths))
+	for i := range paths {
+		vecs[i] = []float32{1, 0, 0}
+	}
+	return ai.EmbeddingBatchResult{ModelID: "ViT-B-32", Dim: 3, Vectors: vecs}, nil
+}
+
+func (s *stubAI) EmbedTexts(ctx context.Context, texts []string) ([][]float32, error) {
+	vecs := make([][]float32, len(texts))
+	for i := range texts {
+		vecs[i] = []float32{1, 0, 0}
+	}
+	return vecs, nil
+}
+
+func (s *stubAI) ListModels(ctx context.Context) ([]ai.ModelSpec, error) {
+	m := ai.CatalogModels()
+	m[0].Cached = s.cached
+	return m, nil
+}
+
+func (s *stubAI) StartModelDownload(ctx context.Context, modelID string, allowDownload bool) error {
+	if !s.cached && !allowDownload {
+		return ai.ErrConsentRequired
+	}
+	s.cached = true
+	return nil
+}
+
+func (s *stubAI) DownloadStatus(ctx context.Context) (ai.ModelDownloadProgress, error) {
+	return ai.ModelDownloadProgress{Phase: "ready", Percent: 100}, nil
+}
+
+func (s *stubAI) EnsureModel(ctx context.Context, modelID string, allowDownload bool, progressFn func(ai.ModelDownloadProgress)) error {
+	if !s.cached && !allowDownload {
+		return ai.ErrConsentRequired
+	}
+	s.cached = true
+	if progressFn != nil {
+		progressFn(ai.ModelDownloadProgress{Phase: "ready", ModelID: modelID, Percent: 100})
+	}
+	return nil
+}
+
+func TestThumbnailHandlerAndTraversalGuard(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "ws1")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "abcd.jpg"), []byte("jpeg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := app.NewThumbnailHandler(base)
+
+	req := httptest.NewRequest(http.MethodGet, "/thumbs/ws1/abcd.jpg", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "jpeg" {
+		t.Fatalf("expected 200 jpeg, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Path traversal or non-jpg extension must return 404.
+	for _, bad := range []string{"/thumbs/ws1/secret.txt", "/thumbs/../ws1/abcd.jpg", "/thumbs/ws1/sub/abcd.jpg"} {
+		recBad := httptest.NewRecorder()
+		h.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, bad, nil))
+		if recBad.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for %q, got %d", bad, recBad.Code)
+		}
+	}
+}
+
+func TestEndToEndServiceFlow(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	thumbs := filepath.Join(root, "thumbs")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 1 PNG + companion .xmp.
+	imgPath := filepath.Join(src, "beach.png")
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	im.Set(0, 0, color.RGBA{R: 255, A: 255})
+	_ = png.Encode(f, im)
+	_ = f.Close()
+	if err := os.WriteFile(filepath.Join(src, "beach.xmp"), []byte("<xmp/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := &stubAI{}
+	var events []string
+	svc := app.NewService(app.ServiceConfig{
+		Store:        store,
+		ThumbBaseDir: thumbs,
+		Embedder:     stub,
+		ModelManager: stub,
+		Emitter: func(ev string, _ any) {
+			events = append(events, ev)
+		},
+	})
+	defer svc.Shutdown(context.Background())
+
+	ws, err := svc.CreateWorkspace(app.CreateWorkspaceRequest{
+		Name:            "Test",
+		SourcePaths:     []string{src},
+		DestinationPath: dst,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.CreateFolder(ws.ID, "", "Travel", "Vacation beaches"); err != nil {
+		t.Fatal(err)
+	}
+
+	scanRes, err := svc.ScanWorkspace(ws.ID)
+	if err != nil || scanRes.ProcessedCount != 1 {
+		t.Fatalf("ScanWorkspace: %+v err=%v", scanRes, err)
+	}
+
+	// Without user consent, EmbedWorkspace returns ErrConsentRequired.
+	if _, err := svc.EmbedWorkspace(ws.ID, "ViT-B-32", false); !errors.Is(err, ai.ErrConsentRequired) {
+		t.Fatalf("expected ErrConsentRequired, got %v", err)
+	}
+
+	// With consent, EmbedWorkspace succeeds and ClassifyWorkspace assigns beach.png to Travel.
+	if _, err := svc.EmbedWorkspace(ws.ID, "ViT-B-32", true); err != nil {
+		t.Fatalf("EmbedWorkspace with consent: %v", err)
+	}
+
+	view, err := svc.ClassifyWorkspace(ws.ID, app.ClassifyRequest{WImg: 0.5, WText: 0.5, MinConfidence: 0.2, MinMargin: 0.05})
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if len(view.Items) != 1 || view.Items[0].ProposedRelPath != "Travel/beach.png" {
+		t.Fatalf("expected Travel/beach.png assignment, got %+v", view.Items)
+	}
+
+	// Dry-run + Apply + Undo moves beach.png + beach.xmp and reverts both cleanly.
+	applyRes, err := svc.ExecuteApply(ws.ID, "move", false)
+	if err != nil || applyRes.Succeeded != 2 {
+		t.Fatalf("ExecuteApply: %+v err=%v", applyRes, err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "Travel", "beach.xmp")); err != nil {
+		t.Fatal("expected companion beach.xmp moved to Travel/")
+	}
+
+	undoRes, err := svc.UndoBatch(ws.ID, applyRes.Batch.ID)
+	if err != nil || undoRes.Status != db.BatchStatusUndone {
+		t.Fatalf("UndoBatch: %+v err=%v", undoRes, err)
+	}
+	if _, err := os.Stat(imgPath); err != nil {
+		t.Fatal("expected beach.png restored on Undo")
+	}
+}
