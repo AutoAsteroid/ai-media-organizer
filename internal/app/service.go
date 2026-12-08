@@ -725,9 +725,15 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 	seedCountByFolder := make(map[string]int)
 	manualCountByFolder := make(map[string]int)
 	bySource := make(map[string]int)
+	var staleUnlocked []db.Assignment
 	itemDTOs := make([]OrganizerItemDTO, 0, len(items)+len(quarantined))
 	for _, it := range items {
 		a := assignByMedia[it.ID]
+		if a.MediaID != "" && a.IsLocked && a.Source != db.SourceManual {
+			a.IsLocked = false
+			a.IsSeed = false
+			staleUnlocked = append(staleUnlocked, a)
+		}
 		fid := ""
 		if a.FolderID != nil {
 			fid = *a.FolderID
@@ -744,10 +750,14 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		} else {
 			bySource["unassigned"]++
 		}
+		isManualLock := a.IsLocked && a.Source == db.SourceManual
 		itemDTOs = append(itemDTOs, mediaToOrganizerDTO(
 			ws.ID, it, fid, string(a.Source), a.ProposedRelPath,
-			a.Confidence, a.Margin, a.IsSeed, a.IsLocked, hasEmb[it.ID],
+			a.Confidence, a.Margin, a.IsSeed, isManualLock, hasEmb[it.ID],
 		))
+	}
+	if len(staleUnlocked) > 0 {
+		_ = s.repo.UpsertAssignments(s.bgCtx(), staleUnlocked, false)
 	}
 	for _, q := range quarantined {
 		if dupFolder.ID != "" {
@@ -756,7 +766,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		bySource["duplicate"]++
 		itemDTOs = append(itemDTOs, mediaToOrganizerDTO(
 			ws.ID, q, dupFolder.ID, "duplicate", "Duplicates/"+q.Filename,
-			1.0, 1.0, false, true, hasEmb[q.ID],
+			1.0, 1.0, false, false, hasEmb[q.ID],
 		))
 	}
 

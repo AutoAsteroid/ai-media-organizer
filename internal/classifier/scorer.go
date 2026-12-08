@@ -260,7 +260,7 @@ func (s *Session) ClassifyAll(ctx context.Context, opts ClassifyOptions) (Classi
 	var toPersist []db.Assignment
 
 	for _, it := range s.items {
-		if existing, ok := s.assignments[it.ID]; ok && existing.IsLocked && existing.FolderID != nil {
+		if existing, ok := s.assignments[it.ID]; ok && existing.IsLocked && existing.Source == db.SourceManual && existing.FolderID != nil {
 			// Preserve manual locks, refreshing proposed_rel_path if the folder was renamed.
 			if folderRel, ok := s.folderPaths[*existing.FolderID]; ok {
 				existing.ProposedRelPath = path.Join(folderRel, it.Filename)
@@ -452,6 +452,7 @@ func (s *Session) AssignManual(
 
 	now := time.Now().UTC()
 	source := db.SourceManual
+	isLocked := !target.IsSystem
 	if target.IsSystem {
 		source = db.SourceReview
 	}
@@ -463,7 +464,7 @@ func (s *Session) AssignManual(
 		Confidence:      1.0,
 		Margin:          1.0,
 		IsSeed:          markAsSeed,
-		IsLocked:        true,
+		IsLocked:        isLocked,
 		ProposedRelPath: path.Join(s.folderPaths[target.ID], itemFilename),
 		UpdatedAt:       now,
 	}

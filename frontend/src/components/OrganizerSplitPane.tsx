@@ -1293,8 +1293,11 @@ function MediaCard({
           <Maximize2 className="h-3 w-3" />
         </span>
         <div className="absolute bottom-2 right-2 flex items-center gap-1">
-          {item.is_locked && (
-            <span title="Locked manual assignment" className="rounded bg-black/70 p-1 text-emerald-300">
+          {item.is_locked && item.source === "manual" && (
+            <span
+              title="Manual assignment (protected from AI re-sorting; you can still move or re-assign it manually)"
+              className="rounded bg-black/70 p-1 text-emerald-300"
+            >
               <Lock className="h-3 w-3" />
             </span>
           )}

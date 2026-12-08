@@ -644,4 +644,19 @@ func TestRenameFolderUpdatesPathsAndBlocksInvalidRenames(t *testing.T) {
 	if plan.ByFolder["Travel"].FileCount != 1 || plan.ByFolder["Travel/Beaches"].FileCount != 1 {
 		t.Fatalf("expected DryRunPlan to reflect renamed folders, got %+v", plan.ByFolder)
 	}
+
+	// Assigning an item into system Review must keep IsLocked=false while real folder manual items stay locked.
+	reviewView, err := svc.AssignManual(ws.ID, view.Items[0].MediaID, revID, false, app.ClassifyRequest{MinConfidence: 0.2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range reviewView.Items {
+		if it.MediaID == view.Items[0].MediaID {
+			if it.Source != "review" || it.IsLocked {
+				t.Fatalf("expected Review item unlocked (IsLocked=false), got %+v", it)
+			}
+		} else if it.Source != "manual" || !it.IsLocked {
+			t.Fatalf("expected manual folder item locked (IsLocked=true), got %+v", it)
+		}
+	}
 }

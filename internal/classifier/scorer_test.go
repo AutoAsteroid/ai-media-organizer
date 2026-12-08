@@ -298,8 +298,8 @@ func TestManualDragDoesNotReclassifyOtherItems(t *testing.T) {
 	for _, a := range res.Assignments {
 		byID[a.MediaID] = a
 	}
-	if byID["i1"].FolderID == nil || *byID["i1"].FolderID != review.ID || !byID["i1"].IsLocked {
-		t.Fatalf("expected dragged i1 locked in Review, got %+v", byID["i1"])
+	if byID["i1"].FolderID == nil || *byID["i1"].FolderID != review.ID || byID["i1"].Source != db.SourceReview || byID["i1"].IsLocked {
+		t.Fatalf("expected dragged i1 unlocked in Review, got %+v", byID["i1"])
 	}
 	if byID["i2"].FolderID == nil || *byID["i2"].FolderID != other.ID || byID["i2"].Source != db.SourceAI {
 		t.Fatalf("expected unrelated i2 to stay in Other (never swept into Review on drag), got %+v", byID["i2"])
