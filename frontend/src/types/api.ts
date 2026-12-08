@@ -221,6 +221,18 @@ export interface CollisionInfo {
   source_path: string;
 }
 
+export interface MissingSourceInfo {
+  media_id: string;
+  filename: string;
+  source_path: string;
+  error: string;
+}
+
+export interface BatchErrorSummary {
+  message: string;
+  count: number;
+}
+
 export interface DryRunPlan {
   workspace_id: string;
   mode: "move" | "copy";
@@ -229,8 +241,12 @@ export interface DryRunPlan {
   total_companions: number;
   total_bytes: number;
   cross_volume_count: number;
+  review_count: number;
+  embedded_count: number;
+  all_review_unclassified: boolean;
   by_folder: Record<string, { rel_folder: string; file_count: number; total_bytes: number }>;
   collisions?: CollisionInfo[];
+  missing_sources?: MissingSourceInfo[];
 }
 
 export interface ApplyBatch {
@@ -244,6 +260,7 @@ export interface ApplyBatch {
   FailedOps: number;
   CreatedAt: string;
   UndoneAt?: string;
+  top_errors?: BatchErrorSummary[];
 }
 
 export interface BatchResult {

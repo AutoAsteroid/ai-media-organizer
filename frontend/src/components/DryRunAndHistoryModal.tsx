@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, History, Play, RotateCcw, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, History, Play, RotateCcw, X } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
-import type { ApplyBatch, DryRunPlan, UndoSummary } from "../types/api";
+import type { ApplyBatch, BatchErrorSummary, DryRunPlan, UndoSummary } from "../types/api";
 
 interface Props {
   open: boolean;
@@ -28,6 +28,9 @@ export function DryRunAndHistoryModal({
   const [undoReport, setUndoReport] = useState<UndoSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [messageTone, setMessageTone] = useState<"info" | "error">("info");
+  const [bannerErrors, setBannerErrors] = useState<BatchErrorSummary[]>([]);
+  const [confirmUnclassifiedReview, setConfirmUnclassifiedReview] = useState(false);
 
   useEffect(() => {
     setTab(initialTab);
@@ -36,7 +39,10 @@ export function DryRunAndHistoryModal({
   useEffect(() => {
     if (!open || !workspaceID) return;
     setMessage("");
+    setMessageTone("info");
+    setBannerErrors([]);
     setUndoReport(null);
+    setConfirmUnclassifiedReview(false);
     void (async () => {
       try {
         const [p, b] = await Promise.all([
@@ -46,6 +52,7 @@ export function DryRunAndHistoryModal({
         setPlan(p);
         setBatches(b || []);
       } catch (e) {
+        setMessageTone("error");
         setMessage(String(e));
       }
     })();
@@ -56,13 +63,25 @@ export function DryRunAndHistoryModal({
   const handleApply = async () => {
     setBusy(true);
     setMessage("");
+    setBannerErrors([]);
     try {
       const res = await backend().ExecuteApply(workspaceID, mode, skipReview);
+      const topErrors: BatchErrorSummary[] = res.batch.top_errors?.length
+        ? res.batch.top_errors
+        : summarizeOpErrors(res.errors || []);
+      setMessageTone(res.failed > 0 ? "error" : "info");
       setMessage(`Applied ${res.succeeded} file/companion operation(s) (${res.failed} failed). Batch ${res.batch.ID.slice(0, 8)} logged.`);
-      const b = await backend().ListBatches(workspaceID);
+      setBannerErrors(topErrors);
+      const [p, b] = await Promise.all([
+        backend().PlanApply(workspaceID, mode, skipReview),
+        backend().ListBatches(workspaceID),
+      ]);
+      setPlan(p);
       setBatches(b || []);
+      setConfirmUnclassifiedReview(false);
       onAppliedOrUndone();
     } catch (e) {
+      setMessageTone("error");
       setMessage(String(e));
     } finally {
       setBusy(false);
@@ -72,18 +91,26 @@ export function DryRunAndHistoryModal({
   const handleUndo = async (batchID: string) => {
     setBusy(true);
     setMessage("");
+    setBannerErrors([]);
     try {
       const sum = await backend().UndoBatch(workspaceID, batchID);
       setUndoReport(sum);
-      const b = await backend().ListBatches(workspaceID);
+      const [p, b] = await Promise.all([
+        backend().PlanApply(workspaceID, mode, skipReview),
+        backend().ListBatches(workspaceID),
+      ]);
+      setPlan(p);
       setBatches(b || []);
       onAppliedOrUndone();
     } catch (e) {
+      setMessageTone("error");
       setMessage(String(e));
     } finally {
       setBusy(false);
     }
   };
+
+  const applyBlockedByGuardrail = Boolean(plan?.all_review_unclassified && !confirmUnclassifiedReview);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -114,8 +141,23 @@ export function DryRunAndHistoryModal({
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm">
           {message && (
-            <div className="rounded-lg border border-indigo-700/60 bg-indigo-950/40 px-3 py-2 text-xs text-indigo-200">
-              {message}
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs ${
+                messageTone === "error"
+                  ? "border-rose-700/60 bg-rose-950/40 text-rose-200"
+                  : "border-indigo-700/60 bg-indigo-950/40 text-indigo-200"
+              }`}
+            >
+              <p className="font-medium">{message}</p>
+              {bannerErrors.length > 0 && (
+                <ul className="mt-1.5 space-y-1 border-t border-rose-800/50 pt-1.5 font-mono text-[11px] text-rose-200">
+                  {bannerErrors.map((err, idx) => (
+                    <li key={idx} className="break-all">
+                      [{err.count}×] {err.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -148,6 +190,60 @@ export function DryRunAndHistoryModal({
                   Leave _Review items in source
                 </label>
               </div>
+
+              {plan.all_review_unclassified && (
+                <div className="space-y-2 rounded-lg border border-amber-600/70 bg-amber-950/35 p-3 text-xs text-amber-100">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <div>
+                      <p className="font-semibold text-amber-200">
+                        AI classification has not been run yet — run Classify / Auto-Discover first
+                      </p>
+                      <p className="mt-0.5 text-amber-200/80">
+                        All {plan.review_count} file(s) are currently assigned to <span className="font-mono">_Review</span> (embeddings computed: {plan.embedded_count}). Close this dialog and run{" "}
+                        <strong>AI Embed &amp; Sort</strong> or <strong>Auto-Discover</strong> before applying, or confirm below if you intentionally want everything moved to <span className="font-mono">_Review</span>.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 pl-6 font-medium text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={confirmUnclassifiedReview}
+                      onChange={(e) => setConfirmUnclassifiedReview(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-amber-500"
+                    />
+                    Proceed anyway and move all {plan.review_count} unclassified file(s) into _Review
+                  </label>
+                </div>
+              )}
+
+              {!plan.all_review_unclassified && plan.total_files > 0 && plan.review_count === plan.total_files && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    All {plan.review_count} planned file(s) are routed to <span className="font-mono">_Review</span>. Consider lowering <strong>Min Confidence</strong> or running <strong>Auto-Discover</strong> before applying.
+                  </span>
+                </div>
+              )}
+
+              {plan.missing_sources && plan.missing_sources.length > 0 && (
+                <div className="rounded-lg border border-rose-700/60 bg-rose-950/30 p-3 text-xs text-rose-200">
+                  <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-rose-200">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                    {plan.missing_sources.length} source file(s) no longer exist on disk (already moved, deleted, or offline) and were excluded from Apply. Re-scan the workspace to refresh paths.
+                  </div>
+                  <div className="max-h-28 space-y-1 overflow-y-auto font-mono text-[11px] text-rose-300">
+                    {plan.missing_sources.slice(0, 50).map((ms) => (
+                      <div key={ms.media_id} className="truncate" title={`${ms.source_path}: ${ms.error}`}>
+                        {ms.source_path} — {ms.error}
+                      </div>
+                    ))}
+                    {plan.missing_sources.length > 50 && (
+                      <div className="text-rose-400">...and {plan.missing_sources.length - 50} more</div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-4 gap-3 text-center">
                 <StatBox label="Media Files" value={String(plan.total_files)} />
@@ -225,36 +321,49 @@ export function DryRunAndHistoryModal({
               ) : (
                 batches.map((b) => {
                   const canUndo = b.BatchType !== "purge" && b.Status !== "undone";
+                  const topErrs = b.top_errors || [];
                   return (
-                    <div key={b.ID} className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold uppercase text-white">{b.BatchType}</span>
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{b.ApplyMode}</span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
-                              b.Status === "undone"
-                                ? "bg-slate-700 text-slate-300"
-                                : b.Status === "partial"
-                                  ? "bg-amber-600/30 text-amber-300"
-                                  : "bg-emerald-600/30 text-emerald-300"
-                            }`}
-                          >
-                            {b.Status}
-                          </span>
+                    <div key={b.ID} className="rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold uppercase text-white">{b.BatchType}</span>
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{b.ApplyMode}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                                b.Status === "undone"
+                                  ? "bg-slate-700 text-slate-300"
+                                  : b.Status === "partial"
+                                    ? "bg-amber-600/30 text-amber-300"
+                                    : "bg-emerald-600/30 text-emerald-300"
+                              }`}
+                            >
+                              {b.Status}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-400">
+                            {new Date(b.CreatedAt).toLocaleString()} • {b.SucceededOps}/{b.TotalOps} ops
+                            {b.FailedOps > 0 && <span className="ml-1.5 font-medium text-rose-400">({b.FailedOps} failed)</span>}
+                          </p>
                         </div>
-                        <p className="mt-1 text-[11px] text-slate-400">
-                          {new Date(b.CreatedAt).toLocaleString()} • {b.SucceededOps}/{b.TotalOps} ops
-                        </p>
+                        <button
+                          disabled={busy || !canUndo}
+                          onClick={() => handleUndo(b.ID)}
+                          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {b.Status === "undone" ? "Undone" : "Undo Batch"}
+                        </button>
                       </div>
-                      <button
-                        disabled={busy || !canUndo}
-                        onClick={() => handleUndo(b.ID)}
-                        className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        {b.Status === "undone" ? "Undone" : "Undo Batch"}
-                      </button>
+                      {topErrs.length > 0 && (
+                        <div className="mt-2 space-y-0.5 rounded border border-rose-800/50 bg-rose-950/25 px-2.5 py-1.5 font-mono text-[11px] text-rose-200">
+                          {topErrs.map((err, idx) => (
+                            <div key={idx} className="break-all">
+                              [{err.count}×] {err.message}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -269,7 +378,7 @@ export function DryRunAndHistoryModal({
           </button>
           {tab === "apply" && (
             <button
-              disabled={busy || !plan || plan.total_files === 0}
+              disabled={busy || !plan || plan.total_files === 0 || applyBlockedByGuardrail}
               onClick={handleApply}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
             >
@@ -281,6 +390,18 @@ export function DryRunAndHistoryModal({
       </div>
     </div>
   );
+}
+
+function summarizeOpErrors(errors: Array<{ path: string; error: string }>): BatchErrorSummary[] {
+  const counts = new Map<string, number>();
+  for (const e of errors) {
+    if (!e.error) continue;
+    counts.set(e.error, (counts.get(e.error) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([message, count]) => ({ message, count }))
+    .sort((a, b) => b.count - a.count || a.message.localeCompare(b.message))
+    .slice(0, 5);
 }
 
 function StatBox({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
