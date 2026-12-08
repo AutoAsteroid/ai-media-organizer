@@ -475,7 +475,7 @@ export default function App() {
                 ) : (
                   <>
                     <HardDrive className="h-3.5 w-3.5 text-amber-400" />
-                    Virtual Preview Only — No files moved on disk yet
+                    Virtual Preview Only
                   </>
                 )}
               </div>
