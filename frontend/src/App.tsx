@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -48,11 +48,19 @@ export default function App() {
   const [selectedModelID, setSelectedModelID] = useState("ViT-B-32");
   const [renamingActive, setRenamingActive] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
+  const wsEpochRef = useRef(0);
 
-  const refreshHealthAndWorkspaces = useCallback(async () => {
+  const refreshHealth = useCallback(async () => {
     if (!hasWailsBridge()) return;
-    const [h, wsList] = await Promise.all([backend().GetSystemHealth(), backend().ListWorkspaces()]);
+    const h = await backend().GetSystemHealth();
     setHealth(h);
+  }, []);
+
+  const refreshWorkspaces = useCallback(async () => {
+    if (!hasWailsBridge()) return;
+    const epoch = wsEpochRef.current;
+    const wsList = await backend().ListWorkspaces();
+    if (epoch !== wsEpochRef.current) return;
     const list = wsList || [];
     setWorkspaces(list);
     setActiveWS((prev) => {
@@ -72,14 +80,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshHealthAndWorkspaces();
-  }, [refreshHealthAndWorkspaces]);
+    void refreshHealth();
+    void refreshWorkspaces();
+  }, [refreshHealth, refreshWorkspaces]);
 
+  const activeWSID = activeWS?.id || "";
   useEffect(() => {
-    if (activeWS) {
-      void refreshWorkspaceData(activeWS.id);
+    if (activeWSID) {
+      void refreshWorkspaceData(activeWSID);
     }
-  }, [activeWS, refreshWorkspaceData]);
+  }, [activeWSID, refreshWorkspaceData]);
 
   useEffect(() => {
     const u1 = subscribeEvent<ScanProgress>("scan:progress", (p) => {
@@ -89,14 +99,14 @@ export default function App() {
       setEmbedProg(p.processed >= p.total && p.total > 0 ? null : p);
     });
     const u3 = subscribeEvent("sidecar:status", () => {
-      void refreshHealthAndWorkspaces();
+      void refreshHealth();
     });
     return () => {
       u1();
       u2();
       u3();
     };
-  }, [refreshHealthAndWorkspaces]);
+  }, [refreshHealth]);
 
   const handleScan = async () => {
     if (!activeWS) return;
@@ -175,6 +185,7 @@ export default function App() {
   };
 
   const handleRenameWorkspace = async (workspaceID: string, newName: string) => {
+    wsEpochRef.current += 1;
     const updated = await backend().RenameWorkspace(workspaceID, newName);
     setWorkspaces((prev) => prev.map((w) => (w.id === workspaceID ? updated : w)));
     setActiveWS((prev) => (prev && prev.id === workspaceID ? updated : prev));
@@ -182,6 +193,7 @@ export default function App() {
   };
 
   const handleDeleteWorkspace = async (workspaceID: string) => {
+    wsEpochRef.current += 1;
     await backend().DeleteWorkspace(workspaceID);
     setWorkspaces((prev) => prev.filter((w) => w.id !== workspaceID));
     if (activeWS?.id === workspaceID) {
@@ -438,7 +450,8 @@ export default function App() {
         catalog={health?.catalog || []}
         onClose={() => setShowNewWS(false)}
         onCreated={(ws) => {
-          setWorkspaces([ws, ...workspaces]);
+          wsEpochRef.current += 1;
+          setWorkspaces((prev) => [ws, ...prev]);
           handleOpenWorkspace(ws);
         }}
       />
@@ -448,7 +461,7 @@ export default function App() {
         health={health}
         selectedModelId={selectedModelID}
         onSelectModel={setSelectedModelID}
-        onModelReady={() => void refreshHealthAndWorkspaces()}
+        onModelReady={() => void refreshHealth()}
         onClose={() => setShowModelModal(false)}
       />
 
