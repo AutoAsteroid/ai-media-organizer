@@ -63,6 +63,7 @@ export interface WorkspaceDTO {
   perceptual_threshold: number;
   similarity_percent: number;
   ai_model: string;
+  last_scanned_at?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -72,9 +73,9 @@ export interface CreateWorkspaceRequest {
   source_paths: string[];
   destination_path: string;
   index_existing_dest: boolean;
-  apply_mode: "move" | "copy";
-  max_depth: number;
-  ai_model: string;
+  apply_mode?: "move" | "copy";
+  max_depth?: number;
+  ai_model?: string;
 }
 
 export interface ScanProgress {

@@ -54,6 +54,8 @@ export default function App() {
   const [renamingActive, setRenamingActive] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const wsEpochRef = useRef(0);
+  const autoScannedIDsRef = useRef<Set<string>>(new Set());
+  const pendingAutoScanIDRef = useRef<string | null>(null);
 
   const refreshHealth = useCallback(async () => {
     if (!hasWailsBridge()) return;
@@ -97,12 +99,34 @@ export default function App() {
     void refreshWorkspaces();
   }, [refreshHealth, refreshWorkspaces]);
 
+  const runScanForWorkspace = useCallback(async (wsID: string) => {
+    setStatusMsg("");
+    try {
+      const res = await backend().ScanWorkspace(wsID);
+      const scannedAt = new Date().toISOString();
+      setWorkspaces((prev) => prev.map((w) => (w.id === wsID ? { ...w, last_scanned_at: scannedAt } : w)));
+      setActiveWS((prev) => (prev && prev.id === wsID ? { ...prev, last_scanned_at: scannedAt } : prev));
+      setStatusMsg(
+        `Scanned ${res.processed_count} file(s): ${res.exact_groups} exact & ${res.perceptual_groups} perceptual duplicate group(s).`,
+      );
+      await refreshWorkspaceData(wsID);
+    } catch (e) {
+      setStatusMsg(`Scan error: ${String(e)}`);
+    } finally {
+      setScanProg(null);
+    }
+  }, [refreshWorkspaceData]);
+
   const activeWSID = activeWS?.id || "";
   useEffect(() => {
-    if (activeWSID) {
-      void refreshWorkspaceData(activeWSID);
+    if (!activeWSID) return;
+    if (pendingAutoScanIDRef.current === activeWSID) {
+      pendingAutoScanIDRef.current = null;
+      void runScanForWorkspace(activeWSID);
+      return;
     }
-  }, [activeWSID, refreshWorkspaceData]);
+    void refreshWorkspaceData(activeWSID);
+  }, [activeWSID, refreshWorkspaceData, runScanForWorkspace]);
 
   useEffect(() => {
     const u1 = subscribeEvent<ScanProgress>("scan:progress", (p) => {
@@ -123,18 +147,7 @@ export default function App() {
 
   const handleScan = async () => {
     if (!activeWS) return;
-    setStatusMsg("");
-    try {
-      const res = await backend().ScanWorkspace(activeWS.id);
-      setStatusMsg(
-        `Scanned ${res.processed_count} file(s): ${res.exact_groups} exact & ${res.perceptual_groups} perceptual duplicate group(s).`,
-      );
-      await refreshWorkspaceData(activeWS.id);
-    } catch (e) {
-      setStatusMsg(`Scan error: ${String(e)}`);
-    } finally {
-      setScanProg(null);
-    }
+    await runScanForWorkspace(activeWS.id);
   };
 
   const ensureEmbeddingsReady = async (): Promise<boolean> => {
@@ -208,6 +221,10 @@ export default function App() {
     setRenamingActive(false);
     setStatusMsg("");
     setActiveTab("organizer");
+    if (!ws.last_scanned_at && !autoScannedIDsRef.current.has(ws.id)) {
+      autoScannedIDsRef.current.add(ws.id);
+      pendingAutoScanIDRef.current = ws.id;
+    }
     setActiveWS(ws);
     setSelectedModelID(ws.ai_model || "ViT-B-32");
   };
@@ -507,7 +524,6 @@ export default function App() {
 
       <WorkspaceSetupModal
         open={showNewWS}
-        catalog={health?.catalog || []}
         onClose={() => setShowNewWS(false)}
         onCreated={(ws) => {
           wsEpochRef.current += 1;

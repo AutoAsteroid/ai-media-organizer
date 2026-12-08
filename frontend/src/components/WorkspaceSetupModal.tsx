@@ -1,26 +1,32 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FolderPlus, Plus, Trash2, X } from "lucide-react";
 import { backend, hasWailsBridge } from "../lib/bridge";
-import type { CreateWorkspaceRequest, ModelSpec, WorkspaceDTO } from "../types/api";
+import type { CreateWorkspaceRequest, WorkspaceDTO } from "../types/api";
 
 interface Props {
   open: boolean;
-  catalog: ModelSpec[];
   onClose: () => void;
   onCreated: (ws: WorkspaceDTO) => void;
 }
 
-export function WorkspaceSetupModal({ open, catalog, onClose, onCreated }: Props) {
+export function WorkspaceSetupModal({ open, onClose, onCreated }: Props) {
   const [name, setName] = useState("My Media Library");
   const [sourceInput, setSourceInput] = useState("");
   const [sources, setSources] = useState<string[]>([]);
   const [destPath, setDestPath] = useState("");
   const [indexDest, setIndexDest] = useState(true);
-  const [applyMode, setApplyMode] = useState<"move" | "copy">("move");
-  const [maxDepth, setMaxDepth] = useState(4);
-  const [aiModel, setAiModel] = useState("ViT-B-32");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setName("My Media Library");
+    setSourceInput("");
+    setSources([]);
+    setDestPath("");
+    setIndexDest(true);
+    setError("");
+  }, [open]);
 
   if (!open) return null;
 
@@ -70,9 +76,6 @@ export function WorkspaceSetupModal({ open, catalog, onClose, onCreated }: Props
         source_paths: finalSources,
         destination_path: destPath.trim(),
         index_existing_dest: indexDest,
-        apply_mode: applyMode,
-        max_depth: maxDepth,
-        ai_model: aiModel,
       };
       const ws = await backend().CreateWorkspace(req);
       onCreated(ws);
@@ -159,45 +162,6 @@ export function WorkspaceSetupModal({ open, catalog, onClose, onCreated }: Props
               >
                 <FolderPlus className="h-4 w-4" /> Browse
               </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">Default Apply Mode</label>
-              <select
-                value={applyMode}
-                onChange={(e) => setApplyMode(e.target.value as "move" | "copy")}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-white"
-              >
-                <option value="move">Move (Default)</option>
-                <option value="copy">Copy</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">Max Tree Depth</label>
-              <input
-                type="number"
-                min={1}
-                max={8}
-                value={maxDepth}
-                onChange={(e) => setMaxDepth(Number(e.target.value) || 4)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-white"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">AI Model</label>
-              <select
-                value={aiModel}
-                onChange={(e) => setAiModel(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-white"
-              >
-                {catalog.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id} (~{m.approx_size_mb} MB)
-                  </option>
-                ))}
-              </select>
             </div>
           </div>
 
