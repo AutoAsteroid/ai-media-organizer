@@ -437,6 +437,10 @@ func (s *Service) ScanWorkspace(workspaceID string) (scanner.ScanResult, error) 
 		return res, err
 	}
 
+	if err := s.repo.MarkWorkspaceScanned(s.bgCtx(), ws.ID, time.Now().UTC()); err != nil {
+		return res, err
+	}
+
 	s.mu.Lock()
 	s.videoKeyframes[ws.ID] = res.VideoKeyframes
 	s.mu.Unlock()

@@ -41,6 +41,21 @@ func TestWorkspaceCRUD(t *testing.T) {
 	if got.Name != "Photos 2026" || len(got.SourcePaths) != 2 || !got.IndexExistingDest {
 		t.Fatalf("unexpected workspace roundtrip: %+v", got)
 	}
+	if got.LastScannedAt != nil {
+		t.Fatalf("expected nil LastScannedAt on new workspace, got %v", got.LastScannedAt)
+	}
+
+	scannedAt := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	if err := r.MarkWorkspaceScanned(ctx, created.ID, scannedAt); err != nil {
+		t.Fatalf("MarkWorkspaceScanned: %v", err)
+	}
+	got, err = r.GetWorkspace(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetWorkspace after MarkWorkspaceScanned: %v", err)
+	}
+	if got.LastScannedAt == nil || !got.LastScannedAt.Equal(scannedAt) {
+		t.Fatalf("expected LastScannedAt %v, got %v", scannedAt, got.LastScannedAt)
+	}
 
 	got.Name = "Renamed"
 	got.ApplyMode = db.ApplyModeCopy

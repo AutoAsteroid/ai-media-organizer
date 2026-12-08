@@ -35,6 +35,7 @@ type WorkspaceDTO struct {
 	PerceptualThreshold int      `json:"perceptual_threshold"`
 	SimilarityPercent   int      `json:"similarity_percent"`
 	AIModel             string   `json:"ai_model"`
+	LastScannedAt       string   `json:"last_scanned_at,omitempty"`
 	CreatedAt           string   `json:"created_at"`
 	UpdatedAt           string   `json:"updated_at"`
 }
@@ -215,6 +216,10 @@ func clusterDraftToModel(d ClusterDraftDTO) classifier.ClusterDraft {
 }
 
 func workspaceToDTO(w db.Workspace) WorkspaceDTO {
+	var lastScanned string
+	if w.LastScannedAt != nil {
+		lastScanned = w.LastScannedAt.Format(time.RFC3339)
+	}
 	return WorkspaceDTO{
 		ID:                  w.ID,
 		Name:                w.Name,
@@ -230,6 +235,7 @@ func workspaceToDTO(w db.Workspace) WorkspaceDTO {
 		PerceptualThreshold: w.PerceptualThreshold,
 		SimilarityPercent:   scanner.MaxHammingToSimilarityPercent(w.PerceptualThreshold),
 		AIModel:             w.AIModel,
+		LastScannedAt:       lastScanned,
 		CreatedAt:           w.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:           w.UpdatedAt.Format(time.RFC3339),
 	}

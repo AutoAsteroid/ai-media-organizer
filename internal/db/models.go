@@ -120,6 +120,7 @@ type Workspace struct {
 	VLMEnabled          bool
 	VLMEndpoint         string
 	VLMModel            string
+	LastScannedAt       *time.Time
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }

@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -70,12 +71,12 @@ func (r *Repo) CreateWorkspace(ctx context.Context, w db.Workspace) (db.Workspac
 			id, name, source_paths_json, destination_path, index_existing_dest,
 			apply_mode, max_depth, w_img, w_text, min_confidence, min_margin,
 			perceptual_threshold, ai_model, vlm_enabled, vlm_endpoint, vlm_model,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			last_scanned_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.ID, w.Name, string(srcJSON), w.DestinationPath, boolToInt(w.IndexExistingDest),
 		string(w.ApplyMode), w.MaxDepth, w.WImg, w.WText, w.MinConfidence, w.MinMargin,
 		w.PerceptualThreshold, w.AIModel, boolToInt(w.VLMEnabled), w.VLMEndpoint, w.VLMModel,
-		formatTime(w.CreatedAt), formatTime(w.UpdatedAt),
+		formatTimePtr(w.LastScannedAt), formatTime(w.CreatedAt), formatTime(w.UpdatedAt),
 	)
 	if err != nil {
 		return db.Workspace{}, fmt.Errorf("repo: insert workspace: %w", err)
@@ -89,7 +90,7 @@ func (r *Repo) GetWorkspace(ctx context.Context, id string) (db.Workspace, error
 		SELECT id, name, source_paths_json, destination_path, index_existing_dest,
 		       apply_mode, max_depth, w_img, w_text, min_confidence, min_margin,
 		       perceptual_threshold, ai_model, vlm_enabled, vlm_endpoint, vlm_model,
-		       created_at, updated_at
+		       last_scanned_at, created_at, updated_at
 		FROM workspaces WHERE id = ?`, id)
 	return scanWorkspace(row)
 }
@@ -100,7 +101,7 @@ func (r *Repo) ListWorkspaces(ctx context.Context) ([]db.Workspace, error) {
 		SELECT id, name, source_paths_json, destination_path, index_existing_dest,
 		       apply_mode, max_depth, w_img, w_text, min_confidence, min_margin,
 		       perceptual_threshold, ai_model, vlm_enabled, vlm_endpoint, vlm_model,
-		       created_at, updated_at
+		       last_scanned_at, created_at, updated_at
 		FROM workspaces ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("repo: list workspaces: %w", err)
@@ -147,6 +148,19 @@ func (r *Repo) UpdateWorkspace(ctx context.Context, w db.Workspace) error {
 	return requireOneRow(res)
 }
 
+// MarkWorkspaceScanned records when a workspace completed its most recent scan.
+func (r *Repo) MarkWorkspaceScanned(ctx context.Context, id string, at time.Time) error {
+	res, err := r.sql.ExecContext(ctx, `
+		UPDATE workspaces SET last_scanned_at = ?, updated_at = ?
+		WHERE id = ?`,
+		formatTime(at.UTC()), formatTime(time.Now().UTC()), id,
+	)
+	if err != nil {
+		return fmt.Errorf("repo: mark workspace scanned: %w", err)
+	}
+	return requireOneRow(res)
+}
+
 // DeleteWorkspace removes a workspace and cascades to all child entities.
 func (r *Repo) DeleteWorkspace(ctx context.Context, id string) error {
 	res, err := r.sql.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
@@ -159,13 +173,14 @@ func (r *Repo) DeleteWorkspace(ctx context.Context, id string) error {
 func scanWorkspace(r rowScanner) (db.Workspace, error) {
 	var w db.Workspace
 	var srcJSON, applyMode, createdStr, updatedStr string
+	var lastScannedNS sql.NullString
 	var indexDest, vlmEnabled int
 
 	err := r.Scan(
 		&w.ID, &w.Name, &srcJSON, &w.DestinationPath, &indexDest,
 		&applyMode, &w.MaxDepth, &w.WImg, &w.WText, &w.MinConfidence, &w.MinMargin,
 		&w.PerceptualThreshold, &w.AIModel, &vlmEnabled, &w.VLMEndpoint, &w.VLMModel,
-		&createdStr, &updatedStr,
+		&lastScannedNS, &createdStr, &updatedStr,
 	)
 	if err != nil {
 		return db.Workspace{}, mapErrNotFound(err)
@@ -177,6 +192,9 @@ func scanWorkspace(r rowScanner) (db.Workspace, error) {
 	w.VLMEnabled = vlmEnabled != 0
 	w.ApplyMode = db.ApplyMode(applyMode)
 
+	if w.LastScannedAt, err = parseTimePtr(lastScannedNS); err != nil {
+		return db.Workspace{}, fmt.Errorf("repo: parse workspace last_scanned_at: %w", err)
+	}
 	if w.CreatedAt, err = parseTime(createdStr); err != nil {
 		return db.Workspace{}, fmt.Errorf("repo: parse workspace created_at: %w", err)
 	}

@@ -165,6 +165,9 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	if ws.MinConfidence != 0.20 || ws.MinMargin != 0.02 {
 		t.Fatalf("expected Balanced default thresholds 0.20/0.02, got %.2f/%.2f", ws.MinConfidence, ws.MinMargin)
 	}
+	if ws.LastScannedAt != "" {
+		t.Fatalf("expected empty LastScannedAt on create, got %q", ws.LastScannedAt)
+	}
 
 	if _, err := svc.CreateFolder(ws.ID, "", "Travel", "Vacation beaches"); err != nil {
 		t.Fatal(err)
@@ -173,6 +176,10 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	scanRes, err := svc.ScanWorkspace(ws.ID)
 	if err != nil || scanRes.ProcessedCount != 1 {
 		t.Fatalf("ScanWorkspace: %+v err=%v", scanRes, err)
+	}
+	listed, err := svc.ListWorkspaces()
+	if err != nil || len(listed) != 1 || listed[0].LastScannedAt == "" {
+		t.Fatalf("expected LastScannedAt populated after ScanWorkspace, got %+v err=%v", listed, err)
 	}
 
 	// Without user consent, BootstrapSidecar and EmbedWorkspace return ErrConsentRequired.
