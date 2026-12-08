@@ -124,7 +124,7 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 		t.Fatalf("unlocked assignment was not updated: %+v", a2)
 	}
 
-	// Deleting parent root1 cascades to child1 and its rule, and sets assignments.folder_id = NULL.
+	// Deleting parent root1 cascades to child1 and its rule, and moves affected assignments back to Review.
 	if err := r.DeleteFolder(ctx, root1.ID); err != nil {
 		t.Fatalf("DeleteFolder root1: %v", err)
 	}
@@ -135,8 +135,14 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 		t.Fatalf("expected rule cascaded, got %v", err)
 	}
 	a1After, err := r.GetAssignment(ctx, "img1")
-	if err != nil || a1After.FolderID != nil {
-		t.Fatalf("expected assignment folder_id set to NULL on folder delete, got %+v err=%v", a1After, err)
+	if err != nil || a1After.FolderID == nil || *a1After.FolderID != rev1.ID ||
+		a1After.Source != db.SourceReview || a1After.IsLocked || a1After.IsSeed ||
+		a1After.ProposedRelPath != "Review/1.jpg" {
+		t.Fatalf("expected img1 moved back to Review on folder delete, got %+v err=%v", a1After, err)
+	}
+	a2After, err := r.GetAssignment(ctx, "img2")
+	if err != nil || a2After.FolderID == nil || *a2After.FolderID != rev1.ID || a2After.Source != db.SourceReview {
+		t.Fatalf("expected img2 moved back to Review on folder delete, got %+v err=%v", a2After, err)
 	}
 
 	// Deleting workspace cascades remaining media items.

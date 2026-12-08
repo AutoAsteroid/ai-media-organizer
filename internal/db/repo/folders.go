@@ -137,13 +137,64 @@ func (r *Repo) UpdateFolderVectors(
 	return requireOneRow(res)
 }
 
-// DeleteFolder removes a folder and cascades to descendant folders and rules.
+// DeleteFolder removes a non-system folder (cascading to descendant subfolders
+// and rules) and moves any affected assignments cleanly back to the 'Review' bucket.
 func (r *Repo) DeleteFolder(ctx context.Context, id string) error {
-	res, err := r.sql.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id)
+	f, err := r.GetFolder(ctx, id)
 	if err != nil {
-		return fmt.Errorf("repo: delete folder: %w", err)
+		return err
 	}
-	return requireOneRow(res)
+	if f.IsSystem {
+		return errors.New("repo: cannot delete system folder")
+	}
+	reviewFolder, err := r.EnsureReviewFolder(ctx, f.WorkspaceID)
+	if err != nil {
+		return fmt.Errorf("repo: ensure review folder before delete: %w", err)
+	}
+
+	now := formatTime(time.Now().UTC())
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("repo: delete folder: %w", err)
+		}
+		if err := requireOneRow(res); err != nil {
+			return err
+		}
+		return reassignOrphanedToReviewTx(ctx, tx, f.WorkspaceID, reviewFolder.ID, now)
+	})
+}
+
+// ReassignNullFoldersToReview moves any workspace assignments whose folder_id
+// is NULL back into reviewFolderID as unlocked Review items.
+func (r *Repo) ReassignNullFoldersToReview(ctx context.Context, workspaceID, reviewFolderID string) error {
+	if reviewFolderID == "" {
+		return nil
+	}
+	now := formatTime(time.Now().UTC())
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		return reassignOrphanedToReviewTx(ctx, tx, workspaceID, reviewFolderID, now)
+	})
+}
+
+func reassignOrphanedToReviewTx(ctx context.Context, tx *sql.Tx, workspaceID, reviewFolderID, now string) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE assignments
+		SET folder_id = ?,
+		    source = 'review',
+		    confidence = 0,
+		    margin = 0,
+		    matched_rule_id = NULL,
+		    is_seed = 0,
+		    is_locked = 0,
+		    proposed_rel_path = 'Review/' || COALESCE((SELECT filename FROM media_items WHERE media_items.id = assignments.media_id), ''),
+		    updated_at = ?
+		WHERE workspace_id = ? AND folder_id IS NULL`,
+		reviewFolderID, now, workspaceID,
+	); err != nil {
+		return fmt.Errorf("repo: reassign orphaned assignments to Review: %w", err)
+	}
+	return nil
 }
 
 // EnsureReviewFolder idempotently retrieves or creates the top-level 'Review'

@@ -119,6 +119,12 @@ export function OrganizerSplitPane({
     };
   }, []);
 
+  useEffect(() => {
+    if (selectedFolderID !== "all" && !view.folders.some((f) => f.id === selectedFolderID)) {
+      setSelectedFolderID("all");
+    }
+  }, [view.folders, selectedFolderID]);
+
   const classifyOpts = (conf = minConfidence, marg = minMargin, imgWeight = wImg): ClassifyRequest => ({
     w_img: imgWeight,
     w_text: Math.max(0, 1 - imgWeight),

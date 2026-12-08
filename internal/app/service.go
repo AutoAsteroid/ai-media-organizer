@@ -609,8 +609,11 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 	if err != nil {
 		return WorkspaceViewDTO{}, err
 	}
-	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), ws.ID)
+	revFolder, _ := s.repo.EnsureReviewFolder(s.bgCtx(), ws.ID)
 	dupFolder, _ := s.repo.EnsureDuplicatesFolder(s.bgCtx(), ws.ID)
+	if revFolder.ID != "" {
+		_ = s.repo.ReassignNullFoldersToReview(s.bgCtx(), ws.ID, revFolder.ID)
+	}
 
 	folders, err := s.repo.ListFolders(s.bgCtx(), ws.ID)
 	if err != nil {

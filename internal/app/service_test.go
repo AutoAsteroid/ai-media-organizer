@@ -229,6 +229,17 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		t.Fatalf("ApplyDiscoveredCategories: %+v err=%v", modeCView.Items, err)
 	}
 
+	// Deleting the Beaches folder moves beach.png cleanly back into Review instead of orphaning it.
+	if err := svc.DeleteFolder(ws.ID, modeCView.Items[0].FolderID); err != nil {
+		t.Fatalf("DeleteFolder Beaches: %v", err)
+	}
+	afterDelView, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil || len(afterDelView.Items) != 1 || afterDelView.Items[0].Source != "review" ||
+		afterDelView.Items[0].ProposedRelPath != "Review/beach.png" || afterDelView.BySource["review"] != 1 {
+		t.Fatalf("expected beach.png back in Review after folder delete, got items=%+v bySource=%+v err=%v",
+			afterDelView.Items, afterDelView.BySource, err)
+	}
+
 	// Verify NewAssetHandler serves the full-resolution original PNG at /media/<wsID>/<mediaID>.
 	assetHandler := app.NewAssetHandler(thumbs, store)
 	mediaURL := modeCView.Items[0].MediaURL
