@@ -3,6 +3,7 @@ package ai_test
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
@@ -222,17 +224,102 @@ func TestBootstrapSidecarUsesAbsolutePathsForUVCommands(t *testing.T) {
 				t.Fatalf("expected absolute venv path %q, got %q", expectedVenv, venvArg)
 			}
 		}
-		if len(c.args) >= 6 && c.args[0] == "pip" && c.args[1] == "install" && c.args[4] == "-r" {
+		if len(c.args) >= 8 && c.args[0] == "pip" && c.args[1] == "install" && c.args[6] == "-r" {
 			sawPipReq = true
-			if c.args[2] != "--python" || !filepath.IsAbs(c.args[3]) || c.args[3] != expectedPy {
+			if c.args[4] != "--python" || !filepath.IsAbs(c.args[5]) || c.args[5] != expectedPy {
 				t.Fatalf("expected --python %q, got %v", expectedPy, c.args)
 			}
-			if !filepath.IsAbs(c.args[5]) || c.args[5] != expectedReq {
-				t.Fatalf("expected absolute requirements.txt %q, got %q", expectedReq, c.args[5])
+			if !filepath.IsAbs(c.args[7]) || c.args[7] != expectedReq {
+				t.Fatalf("expected absolute requirements.txt %q, got %q", expectedReq, c.args[7])
 			}
 		}
 	}
 	if !sawVenv || !sawPipReq {
 		t.Fatalf("missing expected uv commands; calls=%+v", calls)
+	}
+}
+
+func TestScanLinesOrCRAndUVByteParsing(t *testing.T) {
+	sc := bufio.NewScanner(strings.NewReader("first\rsecond\r\nthird\nfourth"))
+	sc.Split(ai.ScanLinesOrCR)
+	var lines []string
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"first", "second", "third", "fourth"}
+	if len(lines) != len(want) {
+		t.Fatalf("expected %v, got %v", want, lines)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Fatalf("line %d: got %q want %q", i, lines[i], want[i])
+		}
+	}
+
+	dl, tot := ai.ParseUVByteSizes("Downloading torch (2.4GiB)")
+	if dl != 0 || tot < 2_400_000_000 {
+		t.Fatalf("expected ~2.4GiB total, got dl=%d tot=%d", dl, tot)
+	}
+	dl2, tot2 := ai.ParseUVByteSizes("torch 512.0 MiB / 2.0 GiB")
+	if dl2 != 512*1024*1024 || tot2 != 2*1024*1024*1024 {
+		t.Fatalf("expected 512MiB / 2GiB, got dl=%d tot=%d", dl2, tot2)
+	}
+}
+
+func TestBootstrapProgressLinesAndCancellation(t *testing.T) {
+	workDir := t.TempDir()
+	toolsDir := filepath.Join(workDir, "tools")
+	sidecarDir := filepath.Join(workDir, "sidecar")
+	_ = os.MkdirAll(toolsDir, 0o755)
+	_, binName, err := ai.UVAssetForPlatform(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skip("unsupported host platform")
+	}
+	_ = os.WriteFile(filepath.Join(toolsDir, binName), []byte("stub"), 0o755)
+	t.Setenv("PATH", t.TempDir())
+
+	pyPath := filepath.Join(sidecarDir, ".venv", "bin", "python")
+	if runtime.GOOS == "windows" {
+		pyPath = filepath.Join(sidecarDir, ".venv", "Scripts", "python.exe")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var events []ai.ModelDownloadProgress
+
+	runner := func(c context.Context, dir, bin string, args []string, onLine func(string)) error {
+		if len(args) > 0 && args[0] == "venv" {
+			_ = os.MkdirAll(filepath.Dir(pyPath), 0o755)
+			return os.WriteFile(pyPath, []byte("py"), 0o755)
+		}
+		if onLine != nil {
+			onLine("Downloading torch (2.0GiB)")
+			onLine("torch 512.0 MiB / 2.0 GiB")
+		}
+		// Simulate user clicking Cancel mid-install.
+		cancel()
+		return c.Err()
+	}
+
+	_, err = ai.BootstrapSidecarWithDeps(ctx, ai.SidecarConfig{
+		SidecarDir: sidecarDir,
+		ToolsDir:   toolsDir,
+	}, true, func(p ai.ModelDownloadProgress) {
+		events = append(events, p)
+	}, runner, func(context.Context, string, string) error { return nil })
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	var sawParsedBytes bool
+	for _, ev := range events {
+		if ev.DownloadedBytes == 512*1024*1024 && ev.TotalBytes == 2*1024*1024*1024 {
+			sawParsedBytes = true
+		}
+	}
+	if !sawParsedBytes {
+		t.Fatalf("expected progress event with parsed 512MiB/2GiB, got %+v", events)
 	}
 }

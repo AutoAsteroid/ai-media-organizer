@@ -88,14 +88,15 @@ func CatalogModels() []ModelSpec {
 	}
 }
 
-// ModelDownloadProgress reports real-time progress while downloading or loading
-// a selected model so the UI can display a natural progress bar.
+// ModelDownloadProgress reports real-time progress while bootstrapping, downloading,
+// or loading a selected model so the UI can display a natural progress bar.
 type ModelDownloadProgress struct {
-	Phase           string  `json:"phase"` // "checking", "downloading", "loading", "ready", "error"
+	Phase           string  `json:"phase"` // "checking", "bootstrapping", "downloading", "loading", "ready", "cancelled", "error"
 	ModelID         string  `json:"model_id"`
 	DownloadedBytes int64   `json:"downloaded_bytes"`
 	TotalBytes      int64   `json:"total_bytes"`
 	Percent         float64 `json:"percent"`
+	SpeedMBps       float64 `json:"speed_mbps,omitempty"`
 	Message         string  `json:"message"`
 }
 
