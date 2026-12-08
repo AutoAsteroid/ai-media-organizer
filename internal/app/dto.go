@@ -165,32 +165,50 @@ type WorkspaceViewDTO struct {
 	TotalItems int                `json:"total_items"`
 }
 
+// OllamaStatusDTO reports auto-detected local Ollama vision availability.
+type OllamaStatusDTO struct {
+	Available bool   `json:"available"`
+	Endpoint  string `json:"endpoint"`
+	Model     string `json:"model,omitempty"`
+}
+
 // AutoDiscoverRequest configures Mode C clustering and auto-naming from the UI.
 type AutoDiscoverRequest struct {
 	Method         string `json:"method"`
 	NClusters      int    `json:"n_clusters"`
 	MinClusterSize int    `json:"min_cluster_size"`
 	OnlyUnassigned bool   `json:"only_unassigned"`
-	VLMEnabled     bool   `json:"vlm_enabled"`
-	VLMEndpoint    string `json:"vlm_endpoint"`
-	VLMModel       string `json:"vlm_model"`
+	VLMEnabled     bool   `json:"vlm_enabled,omitempty"`
+	VLMEndpoint    string `json:"vlm_endpoint,omitempty"`
+	VLMModel       string `json:"vlm_model,omitempty"`
+}
+
+// ClusterMediaItemDTO describes a single media item inside a discovered cluster for scrollable preview.
+type ClusterMediaItemDTO struct {
+	MediaID   string `json:"media_id"`
+	Filename  string `json:"filename"`
+	ThumbURL  string `json:"thumb_url"`
+	MediaType string `json:"media_type"`
 }
 
 // ClusterDraftDTO extends classifier.ClusterDraft with UI thumbnail URLs for preview.
 type ClusterDraftDTO struct {
-	ClusterID       string               `json:"cluster_id"`
-	SuggestedName   string               `json:"suggested_name"`
-	Candidates      []ai.LabelSuggestion `json:"candidates"`
-	ItemCount       int                  `json:"item_count"`
-	SampleMediaIDs  []string             `json:"sample_media_ids"`
-	SampleThumbURLs []string             `json:"sample_thumb_urls"`
-	MediaIDs        []string             `json:"media_ids"`
-	Centroid        []float32            `json:"centroid"`
+	ClusterID       string                `json:"cluster_id"`
+	SuggestedName   string                `json:"suggested_name"`
+	Candidates      []ai.LabelSuggestion  `json:"candidates"`
+	ItemCount       int                   `json:"item_count"`
+	SampleMediaIDs  []string              `json:"sample_media_ids"`
+	SampleThumbURLs []string              `json:"sample_thumb_urls"`
+	MediaItems      []ClusterMediaItemDTO `json:"media_items,omitempty"`
+	MediaIDs        []string              `json:"media_ids"`
+	Centroid        []float32             `json:"centroid"`
 }
 
 // AutoDiscoverPreviewDTO returns Mode C cluster drafts for user editing before creation.
 type AutoDiscoverPreviewDTO struct {
 	TotalEmbedded int               `json:"total_embedded"`
+	NamingMode    string            `json:"naming_mode"`
+	NamingModel   string            `json:"naming_model,omitempty"`
 	NoiseMediaIDs []string          `json:"noise_media_ids"`
 	Clusters      []ClusterDraftDTO `json:"clusters"`
 }

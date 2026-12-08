@@ -11,6 +11,7 @@ import type {
   EmbedSummary,
   FolderDTO,
   ModelDownloadProgress,
+  OllamaStatusDTO,
   PurgeResult,
   RuleDTO,
   SaveRuleRequest,
@@ -55,6 +56,7 @@ interface WailsServiceBinding {
   ExecuteApply(workspaceID: string, mode: string, skipReview: boolean): Promise<BatchResult>;
   ListBatches(workspaceID: string): Promise<ApplyBatch[]>;
   UndoBatch(workspaceID: string, batchID: string): Promise<UndoSummary>;
+  DetectOllamaNaming(): Promise<OllamaStatusDTO>;
   DiscoverCategories(workspaceID: string, req: AutoDiscoverRequest): Promise<AutoDiscoverPreviewDTO>;
   ApplyDiscoveredCategories(req: ApplyAutoDiscoverRequest): Promise<WorkspaceViewDTO>;
 }

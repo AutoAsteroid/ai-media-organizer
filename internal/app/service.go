@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -30,11 +31,13 @@ type Service struct {
 	ctx          context.Context
 	store        *db.Store
 	repo         *repo.Repo
-	thumbBaseDir string
-	sidecarCfg   ai.SidecarConfig
-	sidecarMgr   *ai.SidecarManager
-	emit         EventEmitter
-	pickDir      DirPickerFn
+	thumbBaseDir   string
+	sidecarCfg     ai.SidecarConfig
+	sidecarMgr     *ai.SidecarManager
+	ollamaEndpoint string
+	ollamaClient   *http.Client
+	emit           EventEmitter
+	pickDir        DirPickerFn
 
 	mu             sync.Mutex
 	embedder       ai.Embedder
@@ -50,8 +53,10 @@ type Service struct {
 type ServiceConfig struct {
 	Store          *db.Store
 	ThumbBaseDir   string
-	SidecarCfg     ai.SidecarConfig
-	Emitter        EventEmitter
+	SidecarCfg       ai.SidecarConfig
+	OllamaEndpoint   string
+	OllamaHTTPClient *http.Client
+	Emitter          EventEmitter
 	DirPicker      DirPickerFn
 	Embedder       ai.Embedder       // Optional override for testing
 	ModelManager   ai.ModelManager   // Optional override for testing
@@ -68,6 +73,10 @@ func NewService(cfg ServiceConfig) *Service {
 	if scCfg.SidecarDir == "" {
 		scCfg = ai.DefaultSidecarConfig("")
 	}
+	ollamaEp := strings.TrimSpace(cfg.OllamaEndpoint)
+	if ollamaEp == "" {
+		ollamaEp = defaultOllamaEndpoint
+	}
 	emit := cfg.Emitter
 	if emit == nil {
 		emit = func(string, any) {}
@@ -78,6 +87,8 @@ func NewService(cfg ServiceConfig) *Service {
 		thumbBaseDir:   thumbDir,
 		sidecarCfg:     scCfg,
 		sidecarMgr:     ai.NewSidecarManager(scCfg),
+		ollamaEndpoint: ollamaEp,
+		ollamaClient:   cfg.OllamaHTTPClient,
 		emit:           emit,
 		pickDir:        cfg.DirPicker,
 		embedder:       cfg.Embedder,
@@ -1058,7 +1069,13 @@ func (s *Service) UndoBatch(workspaceID, batchID string) (fsops.UndoSummary, err
 	return res, err
 }
 
-// DiscoverCategories runs Mode C vector clustering and label suggestion on
+// DetectOllamaNaming quickly probes the local Ollama API (~300ms timeout) to see
+// whether a vision-capable model is available for Mode 3 folder naming.
+func (s *Service) DetectOllamaNaming() OllamaStatusDTO {
+	return probeOllamaEndpoint(s.bgCtx(), s.ollamaEndpoint, s.ollamaClient)
+}
+
+// DiscoverCategories runs Mode 3 vector clustering and label suggestion on
 // embedded workspace media without creating folders until user confirmation.
 func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest) (AutoDiscoverPreviewDTO, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
@@ -1066,11 +1083,17 @@ func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest
 		return AutoDiscoverPreviewDTO{}, err
 	}
 
+	s.emit("discover:progress", classifier.DiscoverProgress{
+		Phase:   "probing",
+		Current: "Checking local Ollama & preparing embeddings...",
+	})
+
 	s.mu.Lock()
 	cl := s.clusterLabeler
 	s.mu.Unlock()
 	if cl == nil {
 		if _, err := s.EnsureSidecarStarted(); err != nil {
+			s.emit("discover:progress", classifier.DiscoverProgress{Phase: "done"})
 			return AutoDiscoverPreviewDTO{}, err
 		}
 		s.mu.Lock()
@@ -1078,7 +1101,24 @@ func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest
 		s.mu.Unlock()
 	}
 	if cl == nil {
+		s.emit("discover:progress", classifier.DiscoverProgress{Phase: "done"})
 		return AutoDiscoverPreviewDTO{}, ai.ErrSidecarDepsMissing
+	}
+
+	vlmEnabled := req.VLMEnabled
+	vlmEndpoint := strings.TrimSpace(req.VLMEndpoint)
+	vlmModel := strings.TrimSpace(req.VLMModel)
+	if !vlmEnabled || vlmModel == "" {
+		endpointToProbe := s.ollamaEndpoint
+		if vlmEndpoint != "" {
+			endpointToProbe = vlmEndpoint
+		}
+		ollama := probeOllamaEndpoint(s.bgCtx(), endpointToProbe, s.ollamaClient)
+		if ollama.Available {
+			vlmEnabled = true
+			vlmEndpoint = ollama.Endpoint
+			vlmModel = ollama.Model
+		}
 	}
 
 	preview, err := classifier.DiscoverClusters(s.bgCtx(), s.repo, cl, ws, classifier.AutoDiscoverOptions{
@@ -1086,11 +1126,15 @@ func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest
 		NClusters:      req.NClusters,
 		MinClusterSize: req.MinClusterSize,
 		OnlyUnassigned: req.OnlyUnassigned,
-		VLMEnabled:     req.VLMEnabled,
-		VLMEndpoint:    req.VLMEndpoint,
-		VLMModel:       req.VLMModel,
+		VLMEnabled:     vlmEnabled,
+		VLMEndpoint:    vlmEndpoint,
+		VLMModel:       vlmModel,
+		ProgressFn: func(p classifier.DiscoverProgress) {
+			s.emit("discover:progress", p)
+		},
 	})
 	if err != nil {
+		s.emit("discover:progress", classifier.DiscoverProgress{Phase: "done"})
 		return AutoDiscoverPreviewDTO{}, err
 	}
 
@@ -1098,13 +1142,36 @@ func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest
 	if err != nil {
 		return AutoDiscoverPreviewDTO{}, err
 	}
+	itemByID := make(map[string]db.MediaItem, len(items))
 	thumbByID := make(map[string]string, len(items))
 	for _, it := range items {
+		itemByID[it.ID] = it
 		thumbByID[it.ID] = ThumbURL(workspaceID, it.ThumbPath)
+	}
+
+	usedVLM := false
+	for _, c := range preview.Clusters {
+		for _, cand := range c.Candidates {
+			if cand.Source == "vlm" && strings.TrimSpace(cand.Label) != "" {
+				usedVLM = true
+				break
+			}
+		}
+		if usedVLM {
+			break
+		}
+	}
+	namingMode := "clip_vocab"
+	namingModel := ""
+	if usedVLM || (vlmEnabled && len(preview.Clusters) == 0) {
+		namingMode = "ollama"
+		namingModel = vlmModel
 	}
 
 	out := AutoDiscoverPreviewDTO{
 		TotalEmbedded: preview.TotalEmbedded,
+		NamingMode:    namingMode,
+		NamingModel:   namingModel,
 		NoiseMediaIDs: preview.NoiseMediaIDs,
 		Clusters:      make([]ClusterDraftDTO, 0, len(preview.Clusters)),
 	}
@@ -1115,6 +1182,17 @@ func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest
 				thumbs = append(thumbs, u)
 			}
 		}
+		mediaItems := make([]ClusterMediaItemDTO, 0, len(c.MediaIDs))
+		for _, mid := range c.MediaIDs {
+			if it, ok := itemByID[mid]; ok {
+				mediaItems = append(mediaItems, ClusterMediaItemDTO{
+					MediaID:   mid,
+					Filename:  it.Filename,
+					ThumbURL:  thumbByID[mid],
+					MediaType: string(it.MediaType),
+				})
+			}
+		}
 		out.Clusters = append(out.Clusters, ClusterDraftDTO{
 			ClusterID:       c.ClusterID,
 			SuggestedName:   c.SuggestedName,
@@ -1122,6 +1200,7 @@ func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest
 			ItemCount:       c.ItemCount,
 			SampleMediaIDs:  c.SampleMediaIDs,
 			SampleThumbURLs: thumbs,
+			MediaItems:      mediaItems,
 			MediaIDs:        c.MediaIDs,
 			Centroid:        c.Centroid,
 		})

@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
-import { Check, Merge, Sparkles, Wand2, X } from "lucide-react";
-import { backend } from "../lib/bridge";
-import type { AutoDiscoverPreviewDTO, AutoDiscoverRequest, ClusterDraftDTO, WorkspaceViewDTO } from "../types/api";
+import { Check, FileText, Image as ImageIcon, Merge, Sparkles, Video, Wand2, X } from "lucide-react";
+import { backend, subscribeEvent } from "../lib/bridge";
+import type {
+  AutoDiscoverPreviewDTO,
+  AutoDiscoverRequest,
+  ClusterDraftDTO,
+  ExecProgress,
+  OllamaStatusDTO,
+  WorkspaceViewDTO,
+} from "../types/api";
 
 interface Props {
   open: boolean;
@@ -24,15 +31,37 @@ export function AutoDiscoverModal({
   const [nClusters, setNClusters] = useState(6);
   const [minClusterSize, setMinClusterSize] = useState(4);
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
-  const [vlmEnabled, setVlmEnabled] = useState(false);
-  const [vlmEndpoint, setVlmEndpoint] = useState("http://127.0.0.1:11434");
-  const [vlmModel, setVlmModel] = useState("qwen2.5vl");
   const [replaceExisting, setReplaceExisting] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatusDTO | null>(null);
+  const [discoverProg, setDiscoverProg] = useState<ExecProgress | null>(null);
 
   const [preview, setPreview] = useState<AutoDiscoverPreviewDTO | null>(null);
   const [enabledIds, setEnabledIds] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) {
+      setDiscoverProg(null);
+      return;
+    }
+    let cancelled = false;
+    void backend()
+      .DetectOllamaNaming()
+      .then((res) => {
+        if (!cancelled) setOllamaStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setOllamaStatus({ available: false, endpoint: "http://localhost:11434" });
+      });
+    const unsub = subscribeEvent<ExecProgress>("discover:progress", (p) => {
+      setDiscoverProg(p.phase === "done" ? null : p);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [open, workspaceID]);
 
   useEffect(() => {
     if (!open) return;
@@ -41,9 +70,6 @@ export function AutoDiscoverModal({
       setNClusters(initialRequest.n_clusters);
       setMinClusterSize(initialRequest.min_cluster_size);
       setOnlyUnassigned(initialRequest.only_unassigned);
-      setVlmEnabled(initialRequest.vlm_enabled);
-      if (initialRequest.vlm_endpoint) setVlmEndpoint(initialRequest.vlm_endpoint);
-      if (initialRequest.vlm_model) setVlmModel(initialRequest.vlm_model);
     }
     if (initialPreview) {
       setPreview(initialPreview);
@@ -61,17 +87,23 @@ export function AutoDiscoverModal({
   const runClustering = async () => {
     setError("");
     setBusy(true);
+    setDiscoverProg({
+      phase: "probing",
+      processed: 0,
+      total: 0,
+      current: "Checking local Ollama & clustering media items...",
+    });
     try {
       const res = await backend().DiscoverCategories(workspaceID, {
         method,
         n_clusters: nClusters,
         min_cluster_size: minClusterSize,
         only_unassigned: onlyUnassigned,
-        vlm_enabled: vlmEnabled,
-        vlm_endpoint: vlmEndpoint,
-        vlm_model: vlmModel,
       });
       setPreview(res);
+      if (res.naming_mode === "ollama" && res.naming_model) {
+        setOllamaStatus({ available: true, endpoint: "http://localhost:11434", model: res.naming_model });
+      }
       const flags: Record<string, boolean> = {};
       for (const c of res.clusters || []) {
         flags[c.cluster_id] = true;
@@ -81,6 +113,7 @@ export function AutoDiscoverModal({
       setError(String(e));
     } finally {
       setBusy(false);
+      setDiscoverProg(null);
     }
   };
 
@@ -199,33 +232,56 @@ export function AutoDiscoverModal({
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <label className="flex items-center gap-2 font-medium text-slate-200">
-              <input
-                type="checkbox"
-                checked={vlmEnabled}
-                onChange={(e) => setVlmEnabled(e.target.checked)}
-                className="h-3.5 w-3.5 accent-indigo-500"
-              />
-              Use optional local VLM (Ollama) for richer folder names alongside CLIP vocabulary matching
-            </label>
-            {vlmEnabled && (
-              <div className="mt-2.5 grid grid-cols-2 gap-2">
-                <input
-                  value={vlmEndpoint}
-                  onChange={(e) => setVlmEndpoint(e.target.value)}
-                  placeholder="http://127.0.0.1:11434"
-                  className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
-                />
-                <input
-                  value={vlmModel}
-                  onChange={(e) => setVlmModel(e.target.value)}
-                  placeholder="Ollama vision model (e.g. qwen2.5vl, llava)"
-                  className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3.5 py-2.5">
+            {(preview?.naming_mode === "ollama" && preview.naming_model) || (ollamaStatus?.available && ollamaStatus.model) ? (
+              <span
+                title={`Local Ollama vision model "${preview?.naming_model || ollamaStatus?.model}" detected at http://localhost:11434 and used automatically for folder naming.`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-700/60 bg-emerald-950/35 px-2.5 py-1 text-[11px] font-medium text-emerald-200"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                Folder Naming: Smart AI (Ollama • {preview?.naming_model || ollamaStatus?.model})
+              </span>
+            ) : (
+              <span
+                title="Uses your loaded CLIP/SigLIP model to pick the best folder name from built-in visual categories. If you run Ollama locally with a vision model, the app will automatically use it for richer custom names."
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                Folder Naming: Built-in Keyword Matching
+              </span>
+            )}
+            <span className="text-[11px] text-slate-400">
+              Scroll any group below to inspect all media before creating folders.
+            </span>
+          </div>
+
+          {busy && discoverProg && (
+            <div className="space-y-1.5 rounded-lg border border-indigo-700/50 bg-indigo-950/35 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2 text-indigo-200">
+                <span className="font-medium">{discoverProg.current || "Clustering visual similarities..."}</span>
+                <span className="font-mono text-[11px] text-indigo-300">
+                  {discoverProg.total > 0
+                    ? discoverProg.phase === "labeling"
+                      ? `${Math.min(discoverProg.processed + 1, discoverProg.total)} / ${discoverProg.total} groups`
+                      : `${discoverProg.total} items`
+                    : "Working..."}
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full bg-indigo-500 transition-all duration-150 ${
+                    discoverProg.phase !== "labeling" || discoverProg.total === 0 ? "animate-pulse" : ""
+                  }`}
+                  style={{
+                    width:
+                      discoverProg.phase === "labeling" && discoverProg.total > 0
+                        ? `${Math.min(100, Math.round(((discoverProg.processed + 0.5) / discoverProg.total) * 100))}%`
+                        : "35%",
+                  }}
                 />
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {error && <p className="rounded-lg bg-rose-950/60 px-3 py-2 text-rose-300">{error}</p>}
 
@@ -269,23 +325,60 @@ export function AutoDiscoverModal({
                           checked={checked}
                           onChange={(e) => setEnabledIds({ ...enabledIds, [c.cluster_id]: e.target.checked })}
                           className="h-4 w-4 accent-indigo-500"
+                          title="Include this folder"
                         />
-                        <input
-                          value={c.suggested_name}
-                          onChange={(e) => updateClusterName(c.cluster_id, e.target.value)}
-                          className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-sm font-medium text-white focus:border-indigo-500 focus:outline-none"
-                        />
-                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                        <div className="flex-1">
+                          <label className="mb-0.5 block text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                            Suggested Folder Name (edit to rename or merge)
+                          </label>
+                          <input
+                            value={c.suggested_name}
+                            onChange={(e) => updateClusterName(c.cluster_id, e.target.value)}
+                            placeholder="Folder name..."
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-sm font-medium text-white focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <span className="self-end rounded bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-300">
                           {c.item_count} items
                         </span>
                       </div>
 
-                      {c.sample_thumb_urls && c.sample_thumb_urls.length > 0 && (
-                        <div className="mb-2 grid grid-cols-3 gap-1.5">
-                          {c.sample_thumb_urls.map((u, idx) => (
-                            <img key={idx} src={u} alt="" className="h-16 w-full rounded bg-slate-950 object-contain" />
-                          ))}
+                      {c.media_items && c.media_items.length > 0 ? (
+                        <div className="mb-2 max-h-48 overflow-y-auto rounded-lg border border-slate-800/80 bg-slate-900/50 p-1.5">
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {c.media_items.map((item) => (
+                              <div
+                                key={item.media_id}
+                                title={item.filename}
+                                className="overflow-hidden rounded border border-slate-800/80 bg-slate-950"
+                              >
+                                <div className="flex h-14 items-center justify-center bg-slate-950">
+                                  {item.thumb_url ? (
+                                    <img src={item.thumb_url} alt={item.filename} className="h-full w-full object-contain" />
+                                  ) : item.media_type === "video" ? (
+                                    <Video className="h-4 w-4 text-slate-500" />
+                                  ) : item.media_type === "document" ? (
+                                    <FileText className="h-4 w-4 text-slate-500" />
+                                  ) : (
+                                    <ImageIcon className="h-4 w-4 text-slate-500" />
+                                  )}
+                                </div>
+                                <p className="truncate px-1 py-0.5 text-[10px] text-slate-400">{item.filename}</p>
+                              </div>
+                            ))}
+                          </div>
                         </div>
+                      ) : (
+                        c.sample_thumb_urls &&
+                        c.sample_thumb_urls.length > 0 && (
+                          <div className="mb-2 max-h-40 overflow-y-auto rounded-lg border border-slate-800/80 bg-slate-900/50 p-1.5">
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {c.sample_thumb_urls.map((u, idx) => (
+                                <img key={idx} src={u} alt="" className="h-16 w-full rounded bg-slate-950 object-contain" />
+                              ))}
+                            </div>
+                          </div>
+                        )
                       )}
 
                       {c.candidates && c.candidates.length > 0 && (
@@ -327,7 +420,7 @@ export function AutoDiscoverModal({
               onClick={applyTree}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
             >
-              <Check className="h-3.5 w-3.5" /> Apply Category Tree
+              <Check className="h-3.5 w-3.5" /> Create Folders &amp; Preview
             </button>
           </div>
         </div>

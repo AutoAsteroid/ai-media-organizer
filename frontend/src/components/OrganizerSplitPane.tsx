@@ -19,14 +19,16 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { backend, formatBytes } from "../lib/bridge";
+import { backend, formatBytes, subscribeEvent } from "../lib/bridge";
 import { AutoDiscoverModal } from "./AutoDiscoverModal";
 import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
 import type {
   AutoDiscoverPreviewDTO,
   AutoDiscoverRequest,
   ClassifyRequest,
+  ExecProgress,
   FolderDTO,
+  OllamaStatusDTO,
   OrganizerItemDTO,
   RuleDTO,
   WorkspaceViewDTO,
@@ -81,9 +83,8 @@ export function OrganizerSplitPane({
   const [nClusters, setNClusters] = useState(6);
   const [minClusterSize, setMinClusterSize] = useState(4);
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
-  const [vlmEnabled, setVlmEnabled] = useState(false);
-  const [vlmEndpoint, setVlmEndpoint] = useState("http://127.0.0.1:11434");
-  const [vlmModel, setVlmModel] = useState("qwen2.5vl");
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatusDTO | null>(null);
+  const [discoverProg, setDiscoverProg] = useState<ExecProgress | null>(null);
   const [discoverBusy, setDiscoverBusy] = useState(false);
   const [discoverError, setDiscoverError] = useState("");
   const [discoverPreview, setDiscoverPreview] = useState<AutoDiscoverPreviewDTO | null>(null);
@@ -112,6 +113,29 @@ export function OrganizerSplitPane({
     setMinMargin(view.workspace.min_margin);
     setWImg(view.workspace.w_img);
   }, [view.workspace.id, view.workspace.min_confidence, view.workspace.min_margin, view.workspace.w_img]);
+
+  useEffect(() => {
+    if (activeMethod !== "discover") return;
+    let cancelled = false;
+    void backend()
+      .DetectOllamaNaming()
+      .then((res) => {
+        if (!cancelled) setOllamaStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setOllamaStatus({ available: false, endpoint: "http://localhost:11434" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMethod, view.workspace.id]);
+
+  useEffect(() => {
+    const unsub = subscribeEvent<ExecProgress>("discover:progress", (p) => {
+      setDiscoverProg(p.phase === "done" ? null : p);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -222,24 +246,31 @@ export function OrganizerSplitPane({
     const ready = await onEnsureEmbeddings();
     if (!ready) return;
     setDiscoverBusy(true);
+    setDiscoverProg({
+      phase: "probing",
+      processed: 0,
+      total: 0,
+      current: "Checking local Ollama & clustering media items...",
+    });
     const req: AutoDiscoverRequest = {
       method: clusterMethod,
       n_clusters: nClusters,
       min_cluster_size: minClusterSize,
       only_unassigned: onlyUnassigned,
-      vlm_enabled: vlmEnabled,
-      vlm_endpoint: vlmEndpoint,
-      vlm_model: vlmModel,
     };
     try {
       const res = await backend().DiscoverCategories(view.workspace.id, req);
       setDiscoverReqSnapshot(req);
       setDiscoverPreview(res);
+      if (res.naming_mode === "ollama" && res.naming_model) {
+        setOllamaStatus({ available: true, endpoint: "http://localhost:11434", model: res.naming_model });
+      }
       setShowAutoDiscover(true);
     } catch (e) {
       setDiscoverError(String(e));
     } finally {
       setDiscoverBusy(false);
+      setDiscoverProg(null);
     }
   };
 
@@ -568,31 +599,22 @@ export function OrganizerSplitPane({
                   Only unassigned / Review
                 </label>
 
-                <label className="flex items-center gap-1.5 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={vlmEnabled}
-                    onChange={(e) => setVlmEnabled(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-purple-500"
-                  />
-                  Ollama VLM naming
-                </label>
-
-                {vlmEnabled && (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      value={vlmEndpoint}
-                      onChange={(e) => setVlmEndpoint(e.target.value)}
-                      placeholder="http://127.0.0.1:11434"
-                      className="w-36 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
-                    />
-                    <input
-                      value={vlmModel}
-                      onChange={(e) => setVlmModel(e.target.value)}
-                      placeholder="qwen2.5vl"
-                      className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
-                    />
-                  </div>
+                {ollamaStatus?.available && ollamaStatus.model ? (
+                  <span
+                    title={`Local Ollama vision model "${ollamaStatus.model}" detected at ${ollamaStatus.endpoint} and will automatically name discovered folders cleanly.`}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-emerald-700/60 bg-emerald-950/35 px-2.5 py-1 text-[11px] font-medium text-emerald-200"
+                  >
+                    <Sparkles className="h-3 w-3 text-emerald-400" />
+                    Folder Naming: Smart AI (Ollama • {ollamaStatus.model})
+                  </span>
+                ) : (
+                  <span
+                    title="Uses your loaded CLIP/SigLIP model to pick the best folder name from built-in visual categories. If you run Ollama locally with a vision model, the app will automatically use it for richer custom names."
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-300"
+                  >
+                    <Sparkles className="h-3 w-3 text-purple-400" />
+                    Folder Naming: Built-in Keyword Matching
+                  </span>
                 )}
               </div>
 
@@ -606,6 +628,35 @@ export function OrganizerSplitPane({
                 {discoverBusy ? "Discovering..." : "Discover & Preview Folders"}
               </button>
             </div>
+            {discoverBusy && (
+              <div className="space-y-1.5 rounded-lg border border-purple-700/50 bg-slate-950/75 px-3 py-2 text-xs">
+                <div className="flex items-center justify-between gap-2 text-purple-200">
+                  <span className="font-medium">
+                    {discoverProg?.current || "Clustering visual similarities..."}
+                  </span>
+                  <span className="font-mono text-[11px] text-purple-300">
+                    {discoverProg && discoverProg.total > 0
+                      ? discoverProg.phase === "labeling"
+                        ? `${Math.min(discoverProg.processed + 1, discoverProg.total)} / ${discoverProg.total} groups`
+                        : `${discoverProg.total} items`
+                      : "Working..."}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full bg-purple-500 transition-all duration-150 ${
+                      !discoverProg || discoverProg.phase !== "labeling" || discoverProg.total === 0 ? "animate-pulse" : ""
+                    }`}
+                    style={{
+                      width:
+                        discoverProg && discoverProg.phase === "labeling" && discoverProg.total > 0
+                          ? `${Math.min(100, Math.round(((discoverProg.processed + 0.5) / discoverProg.total) * 100))}%`
+                          : "35%",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
             {discoverError && <p className="text-rose-300">{discoverError}</p>}
           </div>
         )}

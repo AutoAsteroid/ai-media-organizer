@@ -320,14 +320,27 @@ export interface LabelSuggestion {
   source: "clip_vocab" | "vlm";
 }
 
+export interface OllamaStatusDTO {
+  available: boolean;
+  endpoint: string;
+  model?: string;
+}
+
 export interface AutoDiscoverRequest {
   method: "kmeans" | "hdbscan";
   n_clusters: number;
   min_cluster_size: number;
   only_unassigned: boolean;
-  vlm_enabled: boolean;
-  vlm_endpoint: string;
-  vlm_model: string;
+  vlm_enabled?: boolean;
+  vlm_endpoint?: string;
+  vlm_model?: string;
+}
+
+export interface ClusterMediaItemDTO {
+  media_id: string;
+  filename: string;
+  thumb_url: string;
+  media_type: string;
 }
 
 export interface ClusterDraftDTO {
@@ -337,12 +350,15 @@ export interface ClusterDraftDTO {
   item_count: number;
   sample_media_ids: string[];
   sample_thumb_urls: string[];
+  media_items?: ClusterMediaItemDTO[];
   media_ids: string[];
   centroid: number[];
 }
 
 export interface AutoDiscoverPreviewDTO {
   total_embedded: number;
+  naming_mode?: "ollama" | "clip_vocab";
+  naming_model?: string;
   noise_media_ids: string[];
   clusters: ClusterDraftDTO[];
 }

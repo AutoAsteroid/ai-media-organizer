@@ -6,14 +6,18 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/app"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
 )
 
@@ -80,6 +84,12 @@ func (s *stubAI) Cluster(ctx context.Context, req ai.ClusterRequest) (ai.Cluster
 }
 
 func (s *stubAI) SuggestLabels(ctx context.Context, req ai.LabelRequest) ([]ai.LabelSuggestion, error) {
+	if req.VLMEnabled && req.VLMModel != "" {
+		return []ai.LabelSuggestion{
+			{Label: "Coastal Landscapes", Score: 1.0, Source: "vlm"},
+			{Label: "Beaches", Score: 0.95, Source: "clip_vocab"},
+		}, nil
+	}
 	return []ai.LabelSuggestion{{Label: "Beaches", Score: 0.95, Source: "clip_vocab"}}, nil
 }
 
@@ -145,6 +155,7 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	svc := app.NewService(app.ServiceConfig{
 		Store:          store,
 		ThumbBaseDir:   thumbs,
+		OllamaEndpoint: "http://127.0.0.1:0",
 		Embedder:       stub,
 		ModelManager:   stub,
 		ClusterLabeler: stub,
@@ -352,5 +363,140 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	remaining, err := svc.ListWorkspaces()
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected 0 workspaces after delete, got %+v err=%v", remaining, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return fn(r)
+}
+
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestOllamaAutoDetectionAndDiscoverProgress(t *testing.T) {
+	// 1. Vision model detected -> prefers qwen2.5vl over non-vision llama3.2 and llava.
+	visionClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != "http://localhost:11434/api/tags" {
+				return jsonResponse(http.StatusNotFound, ""), nil
+			}
+			return jsonResponse(http.StatusOK, `{"models":[{"name":"llama3.2:latest"},{"name":"llava:7b"},{"name":"qwen2.5vl:7b"}]}`), nil
+		}),
+	}
+
+	// 2. Non-vision models only -> Available=false.
+	textOnlyClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusOK, `{"models":[{"name":"llama3.2:latest","details":{"families":["llama"]}}]}`), nil
+		}),
+	}
+
+	// 3. Slow/hanging server > 300ms -> fast timeout returns Available=false cleanly.
+	slowClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(600 * time.Millisecond):
+				return jsonResponse(http.StatusOK, `{"models":[{"name":"llava:7b"}]}`), nil
+			}
+		}),
+	}
+
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	slowSvc := app.NewService(app.ServiceConfig{Store: store, OllamaHTTPClient: slowClient})
+	start := time.Now()
+	if st := slowSvc.DetectOllamaNaming(); st.Available {
+		t.Fatalf("expected slow Ollama probe to time out cleanly, got %+v", st)
+	}
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Fatalf("expected fast ~300ms probe timeout, took %v", elapsed)
+	}
+
+	textSvc := app.NewService(app.ServiceConfig{Store: store, OllamaHTTPClient: textOnlyClient})
+	if st := textSvc.DetectOllamaNaming(); st.Available {
+		t.Fatalf("expected text-only Ollama server to report Available=false, got %+v", st)
+	}
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.png", "b.png"} {
+		f, err := os.Create(filepath.Join(src, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		im := image.NewRGBA(image.Rect(0, 0, 16, 16))
+		im.Set(0, 0, color.RGBA{G: 200, A: 255})
+		_ = png.Encode(f, im)
+		_ = f.Close()
+	}
+
+	stub := &stubAI{cached: true}
+	var discoverEvents []classifier.DiscoverProgress
+	visionSvc := app.NewService(app.ServiceConfig{
+		Store:            store,
+		ThumbBaseDir:     filepath.Join(root, "thumbs"),
+		OllamaHTTPClient: visionClient,
+		Embedder:         stub,
+		ModelManager:     stub,
+		ClusterLabeler:   stub,
+		Emitter: func(event string, data any) {
+			if event == "discover:progress" {
+				if p, ok := data.(classifier.DiscoverProgress); ok {
+					discoverEvents = append(discoverEvents, p)
+				}
+			}
+		},
+	})
+	if st := visionSvc.DetectOllamaNaming(); !st.Available || st.Model != "qwen2.5vl:7b" {
+		t.Fatalf("expected Available=true Model=qwen2.5vl:7b, got %+v", st)
+	}
+
+	ws, err := visionSvc.CreateWorkspace(app.CreateWorkspaceRequest{
+		Name:            "AutoOllama",
+		SourcePaths:     []string{src},
+		DestinationPath: dst,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := visionSvc.ScanWorkspace(ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := visionSvc.EmbedWorkspace(ws.ID, "ViT-B-32", false); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := visionSvc.DiscoverCategories(ws.ID, app.AutoDiscoverRequest{Method: "kmeans", NClusters: 2})
+	if err != nil {
+		t.Fatalf("DiscoverCategories: %v", err)
+	}
+	if preview.NamingMode != "ollama" || preview.NamingModel != "qwen2.5vl:7b" {
+		t.Fatalf("expected ollama naming mode with qwen2.5vl:7b, got mode=%q model=%q", preview.NamingMode, preview.NamingModel)
+	}
+	if len(preview.Clusters) != 1 || preview.Clusters[0].SuggestedName != "Coastal Landscapes" {
+		t.Fatalf("expected auto-discovered VLM folder name Coastal Landscapes, got %+v", preview.Clusters)
+	}
+	if len(preview.Clusters[0].MediaItems) != 2 {
+		t.Fatalf("expected all 2 MediaItems populated for scrollable cluster list, got %+v", preview.Clusters[0].MediaItems)
+	}
+	if len(discoverEvents) == 0 || discoverEvents[len(discoverEvents)-1].Phase != "done" {
+		t.Fatalf("expected discover:progress events ending in done, got %+v", discoverEvents)
 	}
 }

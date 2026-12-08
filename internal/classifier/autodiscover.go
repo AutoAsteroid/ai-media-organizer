@@ -44,6 +44,14 @@ func DefaultLabelVocabulary() []string {
 	}
 }
 
+// DiscoverProgress reports real-time Mode 3 clustering and folder naming progress.
+type DiscoverProgress struct {
+	Phase     string `json:"phase"`
+	Processed int    `json:"processed"`
+	Total     int    `json:"total"`
+	Current   string `json:"current"`
+}
+
 // AutoDiscoverOptions configures Mode C clustering and folder name suggestion.
 type AutoDiscoverOptions struct {
 	Method         string // "kmeans" (default) or "hdbscan"
@@ -54,6 +62,7 @@ type AutoDiscoverOptions struct {
 	VLMEnabled     bool
 	VLMEndpoint    string
 	VLMModel       string
+	ProgressFn     func(DiscoverProgress)
 }
 
 // ClusterDraft represents one discovered cluster ready for user review, renaming, or merging.
@@ -165,7 +174,18 @@ func DiscoverClusters(
 
 	preview := AutoDiscoverPreview{TotalEmbedded: len(vectors)}
 	if len(vectors) == 0 {
+		if opts.ProgressFn != nil {
+			opts.ProgressFn(DiscoverProgress{Phase: "done", Processed: 0, Total: 0})
+		}
 		return preview, nil
+	}
+
+	if opts.ProgressFn != nil {
+		opts.ProgressFn(DiscoverProgress{
+			Phase:   "clustering",
+			Total:   len(vectors),
+			Current: fmt.Sprintf("Clustering %d items using %s...", len(vectors), strings.ToUpper(method)),
+		})
 	}
 
 	nClusters := opts.NClusters
@@ -219,6 +239,14 @@ func DiscoverClusters(
 
 	usedNames := make(map[string]int)
 	for idx, cid := range cids {
+		if opts.ProgressFn != nil {
+			opts.ProgressFn(DiscoverProgress{
+				Phase:     "labeling",
+				Processed: idx,
+				Total:     len(cids),
+				Current:   fmt.Sprintf("Naming folder group %d of %d...", idx+1, len(cids)),
+			})
+		}
 		mids := membersByCID[cid]
 		centroid := clusterRes.Centroids[cid]
 		repIdxs := clusterRes.RepresentativeIndices[cid]
@@ -274,6 +302,14 @@ func DiscoverClusters(
 			SampleMediaIDs: sampleIDs,
 			MediaIDs:       mids,
 			Centroid:       centroid,
+		})
+	}
+
+	if opts.ProgressFn != nil {
+		opts.ProgressFn(DiscoverProgress{
+			Phase:     "done",
+			Processed: len(cids),
+			Total:     len(cids),
 		})
 	}
 
