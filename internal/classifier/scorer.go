@@ -478,7 +478,36 @@ func (s *Session) AssignManual(
 		}
 	}
 
+	// Only re-score unlocked workspace items when a Teach-by-Example seed centroid
+	// actually changed; plain manual drags must never clobber existing folder assignments.
+	if len(affected) == 0 {
+		return s.currentClassifyResult(), nil
+	}
+
 	return s.ClassifyAll(ctx, opts)
+}
+
+func (s *Session) currentClassifyResult() ClassifyResult {
+	res := ClassifyResult{
+		TotalItems:  len(s.items),
+		BySource:    make(map[db.AssignmentSource]int),
+		ByFolder:    make(map[string]int),
+		Assignments: make([]db.Assignment, 0, len(s.items)),
+	}
+	for _, it := range s.items {
+		a, ok := s.assignments[it.ID]
+		if !ok {
+			continue
+		}
+		res.Assignments = append(res.Assignments, a)
+		if a.Source != "" {
+			res.BySource[a.Source]++
+		}
+		if a.FolderID != nil {
+			res.ByFolder[*a.FolderID]++
+		}
+	}
+	return res
 }
 
 // UnlockAssignment clears IsLocked/IsSeed on mediaID, updates the folder centroid

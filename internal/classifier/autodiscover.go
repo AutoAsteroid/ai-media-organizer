@@ -410,7 +410,7 @@ func ApplyDiscoveredClusters(
 		if prev, ok := existingRootByName[key]; ok {
 			targetFolder = prev
 			if len(centroid) > 0 {
-				if err := r.UpdateFolderVectors(ctx, prev.ID, prev.TextVector, prev.TextVectorModel, centroid, len(grp.mediaIDs)); err != nil {
+				if err := r.UpdateFolderVectors(ctx, prev.ID, prev.TextVector, prev.TextVectorModel, centroid, prev.SeedCount); err != nil {
 					return res, err
 				}
 			}
@@ -421,7 +421,7 @@ func ApplyDiscoveredClusters(
 				Name:          grp.name,
 				Description:   "Auto-discovered category",
 				ImageCentroid: centroid,
-				SeedCount:     len(grp.mediaIDs),
+				SeedCount:     0,
 			})
 			if err != nil {
 				return res, fmt.Errorf("classifier: create discovered folder %q: %w", grp.name, err)

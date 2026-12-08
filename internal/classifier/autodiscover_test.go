@@ -108,6 +108,15 @@ func TestAutoDiscoverAndMergeClusters(t *testing.T) {
 	if res.FoldersCreated != 1 || res.ItemsAssigned != 3 {
 		t.Fatalf("expected 1 merged folder and 3 assigned items, got %+v", res)
 	}
+	foldersAfter, err := r.ListFolders(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range foldersAfter {
+		if !f.IsSystem && f.SeedCount != 0 {
+			t.Fatalf("expected Mode 3 folder %q SeedCount=0 (no fake examples badge), got %d", f.Name, f.SeedCount)
+		}
+	}
 
 	noiseAssign, err := r.GetAssignment(ctx, "noise")
 	if err != nil || noiseAssign.Source != db.SourceReview {

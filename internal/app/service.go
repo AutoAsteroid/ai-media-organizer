@@ -722,6 +722,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 	}
 
 	countByFolder := make(map[string]int)
+	seedCountByFolder := make(map[string]int)
 	bySource := make(map[string]int)
 	itemDTOs := make([]OrganizerItemDTO, 0, len(items)+len(quarantined))
 	for _, it := range items {
@@ -730,6 +731,9 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		if a.FolderID != nil {
 			fid = *a.FolderID
 			countByFolder[fid]++
+			if a.IsSeed {
+				seedCountByFolder[fid]++
+			}
 		}
 		if a.Source != "" {
 			bySource[string(a.Source)]++
@@ -759,6 +763,14 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		if f.ParentID != nil {
 			pid = *f.ParentID
 		}
+		seedCount := f.SeedCount
+		if f.Description == "Auto-discovered category" {
+			actualSeeds := seedCountByFolder[f.ID]
+			if seedCount != actualSeeds {
+				seedCount = actualSeeds
+				_ = s.repo.UpdateFolderVectors(s.bgCtx(), f.ID, f.TextVector, f.TextVectorModel, f.ImageCentroid, actualSeeds)
+			}
+		}
 		folderDTOs = append(folderDTOs, FolderDTO{
 			ID:          f.ID,
 			ParentID:    pid,
@@ -769,7 +781,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 			IsSystem:    f.IsSystem,
 			HasTextVec:  len(f.TextVector) > 0,
 			HasCentroid: len(f.ImageCentroid) > 0,
-			SeedCount:   f.SeedCount,
+			SeedCount:   seedCount,
 			ItemCount:   countByFolder[f.ID],
 			RelPath:     relPaths[f.ID],
 		})

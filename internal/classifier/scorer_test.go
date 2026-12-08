@@ -222,3 +222,86 @@ func TestHierarchicalRoutingAndLiveModeBCentroidUpdates(t *testing.T) {
 		t.Fatalf("expected beach1 to drop to Review at MinConfidence=0.99, got %+v", byID3["beach1"])
 	}
 }
+
+func TestManualDragDoesNotReclassifyOtherItems(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("DragStability", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := r.EnsureReviewFolder(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	family, err := r.CreateFolder(ctx, db.Folder{
+		WorkspaceID:   ws.ID,
+		Name:          "Family & Friends",
+		Description:   "Auto-discovered category",
+		ImageCentroid: []float32{1, 0, 0},
+		SeedCount:     0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := r.CreateFolder(ctx, db.Folder{
+		WorkspaceID:   ws.ID,
+		Name:          "Other",
+		Description:   "Auto-discovered category",
+		ImageCentroid: []float32{0.98, 0.2, 0},
+		SeedCount:     0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "i1", WorkspaceID: ws.ID, SourcePath: "/src/1.jpg", Filename: "1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "h1", FileModifiedAt: now},
+		{ID: "i2", WorkspaceID: ws.ID, SourcePath: "/src/2.jpg", Filename: "2.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "h2", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Vectors close enough to tie below strict margin if ClassifyAll were triggered.
+	if err := r.UpsertMediaEmbeddings(ctx, []db.MediaEmbedding{
+		{MediaID: "i1", ModelName: "ViT-B-32", Vector: []float32{1, 0, 0}},
+		{MediaID: "i2", ModelName: "ViT-B-32", Vector: []float32{0.99, 0.1, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "i1", WorkspaceID: ws.ID, FolderID: &family.ID, Source: db.SourceAI, ProposedRelPath: "Family & Friends/1.jpg"},
+		{MediaID: "i2", WorkspaceID: ws.ID, FolderID: &other.ID, Source: db.SourceAI, ProposedRelPath: "Other/2.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate fresh session after app restart; drag i1 into Review with strict MinMargin=0.5.
+	sess, err := classifier.NewSession(ctx, r, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := classifier.OptionsFromWorkspace(ws)
+	opts.MinMargin = 0.5
+	res, err := sess.AssignManual(ctx, "i1", review.ID, false, opts)
+	if err != nil {
+		t.Fatalf("AssignManual: %v", err)
+	}
+
+	byID := make(map[string]db.Assignment)
+	for _, a := range res.Assignments {
+		byID[a.MediaID] = a
+	}
+	if byID["i1"].FolderID == nil || *byID["i1"].FolderID != review.ID || !byID["i1"].IsLocked {
+		t.Fatalf("expected dragged i1 locked in Review, got %+v", byID["i1"])
+	}
+	if byID["i2"].FolderID == nil || *byID["i2"].FolderID != other.ID || byID["i2"].Source != db.SourceAI {
+		t.Fatalf("expected unrelated i2 to stay in Other (never swept into Review on drag), got %+v", byID["i2"])
+	}
+}
