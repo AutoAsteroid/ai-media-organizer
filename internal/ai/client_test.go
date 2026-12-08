@@ -37,7 +37,40 @@ func TestHTTPClientConsentProgressAndBatching(t *testing.T) {
 			"device":       "mps",
 			"loaded_model": "ViT-B-32",
 			"dim":          4,
+			"active_download": map[string]any{
+				"phase":   "idle",
+				"percent": 0.0,
+			},
 		})
+	})
+	mux.HandleFunc("/models/download/status", func(w http.ResponseWriter, r *http.Request) {
+		phase := "idle"
+		pct := 0.0
+		if cached {
+			phase = "ready"
+			pct = 100.0
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"phase":    phase,
+			"model_id": "ViT-B-32",
+			"percent":  pct,
+		})
+	})
+	mux.HandleFunc("/models/download/start", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AllowDownload bool `json:"allow_download"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !cached && !req.AllowDownload {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"detail": map[string]any{"code": "model_not_cached", "message": "not cached"},
+			})
+			return
+		}
+		cached = true
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"started": true})
 	})
 	mux.HandleFunc("/models", func(w http.ResponseWriter, r *http.Request) {
 		models := ai.CatalogModels()
@@ -100,10 +133,22 @@ func TestHTTPClientConsentProgressAndBatching(t *testing.T) {
 		t.Fatalf("Health mismatch: %+v err=%v", st, err)
 	}
 
-	// Without user consent, EnsureModel must reject uncached model with ErrConsentRequired.
+	// Without user consent, both EnsureModel and StartModelDownload reject uncached model.
 	err = client.EnsureModel(ctx, "ViT-B-32", false, nil)
 	if !errors.Is(err, ai.ErrConsentRequired) || !errors.Is(err, ai.ErrModelNotCached) {
 		t.Fatalf("expected ErrConsentRequired & ErrModelNotCached, got %v", err)
+	}
+	if err := client.StartModelDownload(ctx, "ViT-B-32", false); !errors.Is(err, ai.ErrConsentRequired) {
+		t.Fatalf("expected StartModelDownload ErrConsentRequired, got %v", err)
+	}
+
+	// Non-blocking start + status poll works cleanly.
+	if err := client.StartModelDownload(ctx, "ViT-B-32", true); err != nil {
+		t.Fatalf("StartModelDownload with consent: %v", err)
+	}
+	prog, err := client.DownloadStatus(ctx)
+	if err != nil || prog.Phase != "ready" || prog.Percent != 100.0 {
+		t.Fatalf("DownloadStatus mismatch: %+v err=%v", prog, err)
 	}
 
 	// With consent, EnsureModel streams download progress events to the callback.

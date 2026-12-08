@@ -25,12 +25,13 @@ var (
 
 // SidecarStatus reports live health and compute device info from the AI backend.
 type SidecarStatus struct {
-	Status      string `json:"status"`
-	Device      string `json:"device"` // "cuda", "mps", or "cpu"
-	LoadedModel string `json:"loaded_model"`
-	Dim         int    `json:"dim"`
-	CacheDir    string `json:"cache_dir"`
-	BaseURL     string `json:"base_url,omitempty"`
+	Status         string                 `json:"status"`
+	Device         string                 `json:"device"` // "cuda", "mps", or "cpu"
+	LoadedModel    string                 `json:"loaded_model"`
+	Dim            int                    `json:"dim"`
+	CacheDir       string                 `json:"cache_dir"`
+	BaseURL        string                 `json:"base_url,omitempty"`
+	ActiveDownload *ModelDownloadProgress `json:"active_download,omitempty"`
 }
 
 // ModelSpec describes a curated or custom multimodal CLIP/SigLIP model.
@@ -156,6 +157,8 @@ type Embedder interface {
 // ModelManager handles model catalog inspection and consent-gated model loading.
 type ModelManager interface {
 	ListModels(ctx context.Context) ([]ModelSpec, error)
+	StartModelDownload(ctx context.Context, modelID string, allowDownload bool) error
+	DownloadStatus(ctx context.Context) (ModelDownloadProgress, error)
 	EnsureModel(ctx context.Context, modelID string, allowDownload bool, progressFn func(ModelDownloadProgress)) error
 }
 

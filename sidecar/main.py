@@ -143,12 +143,24 @@ class ModelBackend:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.progress_lock = threading.Lock()
         self.device: str = detect_device()
         self.loaded_model_id: Optional[str] = None
         self.model: Any = None
         self.preprocess: Any = None
         self.tokenizer: Any = None
         self.dim: int = 0
+        self.active_download: Optional[Dict[str, Any]] = None
+
+    def set_download_progress(self, ev: Dict[str, Any]) -> None:
+        with self.progress_lock:
+            self.active_download = dict(ev)
+
+    def get_download_status(self) -> Dict[str, Any]:
+        with self.progress_lock:
+            if self.active_download is None:
+                return {"phase": "idle", "model_id": self.loaded_model_id or "", "percent": 0.0, "message": ""}
+            return dict(self.active_download)
 
     def load(
         self,
@@ -367,7 +379,45 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
             "loaded_model": be.loaded_model_id or "",
             "dim": be.dim,
             "cache_dir": get_cache_dir(),
+            "active_download": be.get_download_status(),
         }
+
+    @app.get("/models/download/status")
+    def download_status() -> Dict[str, Any]:
+        return be.get_download_status()
+
+    @app.post("/models/download/start", status_code=202)
+    def start_download(req: LoadModelRequest) -> Dict[str, Any]:
+        spec = resolve_model_spec(req.model_id, req.arch, req.pretrained)
+        if not req.allow_download and not is_model_cached(spec):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "model_not_cached",
+                    "model_id": spec.id,
+                    "approx_size_mb": spec.approx_size_mb,
+                    "message": "Explicit user consent (allow_download=true) is required to download model weights.",
+                },
+            )
+        be.set_download_progress({
+            "phase": "checking",
+            "model_id": spec.id,
+            "downloaded_bytes": 0,
+            "total_bytes": spec.approx_size_mb * 1024 * 1024,
+            "percent": 0.0,
+            "message": f"Starting {spec.display_name}...",
+        })
+
+        def bg_worker() -> None:
+            try:
+                be.load(spec, allow_download=req.allow_download, progress_cb=be.set_download_progress)
+            except HTTPException as exc:
+                be.set_download_progress({"phase": "error", "model_id": spec.id, "percent": 0.0, "message": str(exc.detail)})
+            except Exception as exc:
+                be.set_download_progress({"phase": "error", "model_id": spec.id, "percent": 0.0, "message": str(exc)})
+
+        threading.Thread(target=bg_worker, daemon=True).start()
+        return {"started": True, "model_id": spec.id}
 
     @app.get("/models")
     def list_models() -> Dict[str, Any]:
@@ -404,6 +454,7 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
             done = {"flag": False, "error": None}
 
             def push(ev: Dict[str, Any]) -> None:
+                be.set_download_progress(ev)
                 with cond:
                     events.append(ev)
                     cond.notify_all()
@@ -412,9 +463,11 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
                 try:
                     be.load(spec, allow_download=req.allow_download, progress_cb=push)
                 except HTTPException as exc:
+                    be.set_download_progress({"phase": "error", "model_id": spec.id, "percent": 0.0, "message": str(exc.detail)})
                     with cond:
                         done["error"] = exc.detail
                 except Exception as exc:
+                    be.set_download_progress({"phase": "error", "model_id": spec.id, "percent": 0.0, "message": str(exc)})
                     with cond:
                         done["error"] = str(exc)
                 finally:

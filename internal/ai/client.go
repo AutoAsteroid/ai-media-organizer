@@ -74,6 +74,25 @@ func (c *HTTPClient) ListModels(ctx context.Context) ([]ModelSpec, error) {
 	return resp.Models, nil
 }
 
+// StartModelDownload kicks off a non-blocking background model download/load in
+// the sidecar (202 Accepted), rejecting uncached models with ErrConsentRequired
+// if allowDownload is false. Poll progress via DownloadStatus or Health.
+func (c *HTTPClient) StartModelDownload(ctx context.Context, modelID string, allowDownload bool) error {
+	return c.doJSON(ctx, http.MethodPost, "/models/download/start", map[string]any{
+		"model_id":       modelID,
+		"allow_download": allowDownload,
+	}, nil)
+}
+
+// DownloadStatus returns the latest non-blocking model download/load progress.
+func (c *HTTPClient) DownloadStatus(ctx context.Context) (ModelDownloadProgress, error) {
+	var prog ModelDownloadProgress
+	if err := c.doJSON(ctx, http.MethodGet, "/models/download/status", nil, &prog); err != nil {
+		return ModelDownloadProgress{}, err
+	}
+	return prog, nil
+}
+
 // EnsureModel ensures modelID is loaded in the sidecar. If the model weights are
 // not cached locally and allowDownload is false, it returns ErrConsentRequired
 // without downloading anything. When allowDownload is true, it streams live

@@ -68,3 +68,9 @@ def test_health_and_consent_gated_download() -> None:
     r_img = client.post("/embed/images", json={"paths": ["a.jpg", "b.jpg"]})
     assert r_img.status_code == 200
     assert len(r_img.json()["vectors"]) == 2
+
+    # Verify non-blocking download status endpoint & health active_download field.
+    r_status = client.get("/models/download/status")
+    assert r_status.status_code == 200
+    assert r_status.json()["phase"] == "ready"
+    assert client.get("/health").json()["active_download"]["phase"] == "ready"
