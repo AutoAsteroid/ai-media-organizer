@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   Cpu,
   FolderPlus,
   History,
+  Home,
   LayoutGrid,
+  Pencil,
   Play,
   ScanSearch,
   Sparkles,
   CopyCheck,
+  X,
 } from "lucide-react";
 import { backend, hasWailsBridge, subscribeEvent } from "./lib/bridge";
 import type {
@@ -20,6 +24,7 @@ import type {
   WorkspaceViewDTO,
 } from "./types/api";
 import { WorkspaceSetupModal } from "./components/WorkspaceSetupModal";
+import { WorkspaceHome } from "./components/WorkspaceHome";
 import { ModelConsentModal } from "./components/ModelConsentModal";
 import { DuplicatesTab } from "./components/DuplicatesTab";
 import { OrganizerSplitPane } from "./components/OrganizerSplitPane";
@@ -41,17 +46,20 @@ export default function App() {
   const [embedProg, setEmbedProg] = useState<EmbedProgress | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [selectedModelID, setSelectedModelID] = useState("ViT-B-32");
+  const [renamingActive, setRenamingActive] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
 
   const refreshHealthAndWorkspaces = useCallback(async () => {
     if (!hasWailsBridge()) return;
     const [h, wsList] = await Promise.all([backend().GetSystemHealth(), backend().ListWorkspaces()]);
     setHealth(h);
-    setWorkspaces(wsList || []);
-    if (!activeWS && wsList && wsList.length > 0) {
-      setActiveWS(wsList[0]);
-      setSelectedModelID(wsList[0].ai_model || "ViT-B-32");
-    }
-  }, [activeWS]);
+    const list = wsList || [];
+    setWorkspaces(list);
+    setActiveWS((prev) => {
+      if (!prev) return null;
+      return list.find((w) => w.id === prev.id) || null;
+    });
+  }, []);
 
   const refreshWorkspaceData = useCallback(async (wsID: string) => {
     if (!hasWailsBridge() || !wsID) return;
@@ -150,31 +158,129 @@ export default function App() {
     setDupGroups([...exactOnly, ...(updated || [])]);
   };
 
+  const handleOpenWorkspace = (ws: WorkspaceDTO) => {
+    setRenamingActive(false);
+    setStatusMsg("");
+    setActiveTab("organizer");
+    setActiveWS(ws);
+    setSelectedModelID(ws.ai_model || "ViT-B-32");
+  };
+
+  const handleGoHome = () => {
+    setRenamingActive(false);
+    setStatusMsg("");
+    setActiveWS(null);
+    setView(null);
+    setDupGroups([]);
+  };
+
+  const handleRenameWorkspace = async (workspaceID: string, newName: string) => {
+    const updated = await backend().RenameWorkspace(workspaceID, newName);
+    setWorkspaces((prev) => prev.map((w) => (w.id === workspaceID ? updated : w)));
+    setActiveWS((prev) => (prev && prev.id === workspaceID ? updated : prev));
+    setView((prev) => (prev && prev.workspace.id === workspaceID ? { ...prev, workspace: updated } : prev));
+  };
+
+  const handleDeleteWorkspace = async (workspaceID: string) => {
+    await backend().DeleteWorkspace(workspaceID);
+    setWorkspaces((prev) => prev.filter((w) => w.id !== workspaceID));
+    if (activeWS?.id === workspaceID) {
+      handleGoHome();
+    }
+  };
+
+  const saveActiveRename = async () => {
+    if (!activeWS) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    try {
+      await handleRenameWorkspace(activeWS.id, trimmed);
+      setRenamingActive(false);
+    } catch (e) {
+      setStatusMsg(`Rename error: ${String(e)}`);
+    }
+  };
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-2.5">
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 font-semibold text-white">
+          <button
+            onClick={handleGoHome}
+            title="Return to Workspaces Home"
+            className="flex items-center gap-2 rounded-lg px-1.5 py-1 font-semibold text-white transition hover:bg-slate-800"
+          >
             <Sparkles className="h-5 w-5 text-indigo-400" />
             <span>AI Media Organizer</span>
-          </div>
+          </button>
 
-          <select
-            value={activeWS?.id || ""}
-            onChange={(e) => {
-              const found = workspaces.find((w) => w.id === e.target.value) || null;
-              setActiveWS(found);
-            }}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+          <button
+            onClick={handleGoHome}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+              !activeWS ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+            }`}
           >
-            {workspaces.length === 0 && <option value="">No workspace yet</option>}
-            {workspaces.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
+            <Home className="h-3.5 w-3.5" /> Workspaces
+          </button>
+
+          {activeWS && (
+            renamingActive ? (
+              <div className="flex items-center gap-1">
+                <input
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveActiveRename();
+                    if (e.key === "Escape") setRenamingActive(false);
+                  }}
+                  className="w-44 rounded-lg border border-indigo-500 bg-slate-950 px-2.5 py-1 text-xs text-white focus:outline-none"
+                />
+                <button
+                  onClick={() => void saveActiveRename()}
+                  title="Save workspace name"
+                  className="rounded bg-emerald-600 p-1 text-white hover:bg-emerald-500"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => setRenamingActive(false)}
+                  title="Cancel rename"
+                  className="rounded bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <select
+                  value={activeWS.id}
+                  onChange={(e) => {
+                    const found = workspaces.find((w) => w.id === e.target.value);
+                    if (found) handleOpenWorkspace(found);
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {workspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => {
+                    setRenameDraft(activeWS.name);
+                    setRenamingActive(true);
+                  }}
+                  title="Rename current workspace"
+                  className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )
+          )}
 
           <button
             onClick={() => setShowNewWS(true)}
@@ -302,27 +408,14 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 overflow-hidden">
         {!activeWS ? (
-          <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-            <Sparkles className="mb-3 h-10 w-10 text-indigo-400" />
-            <h1 className="text-xl font-semibold text-white">Welcome to Local AI Media Organizer</h1>
-            <p className="mt-2 max-w-md text-sm text-slate-400">
-              Create a workspace to scan messy folders, deduplicate exact &amp; perceptual matches, and preview AI sorting safely before touching disk.
-            </p>
-            <div className="mt-5 flex gap-3">
-              <button
-                onClick={() => setShowNewWS(true)}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
-              >
-                Create First Workspace
-              </button>
-              <button
-                onClick={() => setShowModelModal(true)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800"
-              >
-                Check AI Models
-              </button>
-            </div>
-          </div>
+          <WorkspaceHome
+            workspaces={workspaces}
+            onOpenWorkspace={handleOpenWorkspace}
+            onNewWorkspace={() => setShowNewWS(true)}
+            onCheckModels={() => setShowModelModal(true)}
+            onRenameWorkspace={handleRenameWorkspace}
+            onDeleteWorkspace={handleDeleteWorkspace}
+          />
         ) : activeTab === "duplicates" ? (
           <DuplicatesTab
             workspaceID={activeWS.id}
@@ -346,8 +439,7 @@ export default function App() {
         onClose={() => setShowNewWS(false)}
         onCreated={(ws) => {
           setWorkspaces([ws, ...workspaces]);
-          setActiveWS(ws);
-          setSelectedModelID(ws.ai_model || "ViT-B-32");
+          handleOpenWorkspace(ws);
         }}
       />
 

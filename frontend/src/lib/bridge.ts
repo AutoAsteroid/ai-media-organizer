@@ -32,6 +32,7 @@ interface WailsServiceBinding {
   GetModelDownloadStatus(): Promise<ModelDownloadProgress>;
   ListWorkspaces(): Promise<WorkspaceDTO[]>;
   CreateWorkspace(req: CreateWorkspaceRequest): Promise<WorkspaceDTO>;
+  RenameWorkspace(workspaceID: string, name: string): Promise<WorkspaceDTO>;
   UpdateWorkspace(dto: WorkspaceDTO): Promise<WorkspaceDTO>;
   DeleteWorkspace(workspaceID: string): Promise<void>;
   ScanWorkspace(workspaceID: string): Promise<ScanResult>;

@@ -63,6 +63,8 @@ export interface WorkspaceDTO {
   perceptual_threshold: number;
   similarity_percent: number;
   ai_model: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface CreateWorkspaceRequest {
