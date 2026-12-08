@@ -13,12 +13,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
-// SidecarConfig controls how the Go backend locates Python, caches downloaded
-// model weights, and manages the local FastAPI sidecar process.
+// SidecarConfig controls how the Go backend locates Python, bootstraps uv,
+// caches downloaded model weights, and manages the local FastAPI sidecar process.
 type SidecarConfig struct {
-	SidecarDir     string        // Path to sidecar/ containing main.py and requirements.txt
+	SidecarDir     string        // Directory for extracted main.py, requirements.txt, and .venv
+	ToolsDir       string        // Directory where standalone uv binary is cached
+	UVBaseURL      string        // Base URL for uv release archives (overridable in tests)
 	PythonPath     string        // Optional explicit Python binary override
 	ModelCacheDir  string        // Directory for HF_HOME / TORCH_HOME cached model weights
 	Host           string        // Bind address (default 127.0.0.1)
@@ -28,17 +32,29 @@ type SidecarConfig struct {
 	RequestTimeout time.Duration // HTTP request timeout for embedding/download calls
 }
 
-// DefaultSidecarConfig returns a SidecarConfig with OS-appropriate defaults.
-func DefaultSidecarConfig(sidecarDir string) SidecarConfig {
-	if sidecarDir == "" {
-		sidecarDir = "sidecar"
-	}
+// ManagedSidecarDir returns the OS cache directory used to extract the embedded
+// sidecar and host its uv-managed .venv for standalone releases.
+func ManagedSidecarDir() string {
 	cacheBase, err := os.UserCacheDir()
 	if err != nil || cacheBase == "" {
 		cacheBase = os.TempDir()
 	}
+	return filepath.Join(cacheBase, "ai-media-organizer", "sidecar")
+}
+
+// DefaultSidecarConfig returns a SidecarConfig with OS-appropriate defaults.
+func DefaultSidecarConfig(sidecarDir string) SidecarConfig {
+	cacheBase, err := os.UserCacheDir()
+	if err != nil || cacheBase == "" {
+		cacheBase = os.TempDir()
+	}
+	if sidecarDir == "" {
+		sidecarDir = ManagedSidecarDir()
+	}
 	return SidecarConfig{
 		SidecarDir:     sidecarDir,
+		ToolsDir:       filepath.Join(cacheBase, "ai-media-organizer", "tools"),
+		UVBaseURL:      "https://github.com/astral-sh/uv/releases/latest/download",
 		ModelCacheDir:  filepath.Join(cacheBase, "ai-media-organizer", "models"),
 		Host:           "127.0.0.1",
 		Port:           0,
@@ -94,6 +110,7 @@ func ResolvePython(sidecarDir, override string) (PythonResolution, error) {
 		if runtime.GOOS == "windows" {
 			venvCandidates = []string{
 				filepath.Join(sidecarDir, ".venv", "Scripts", "python.exe"),
+				filepath.Join(sidecarDir, ".venv", "bin", "python.exe"), // MSYS2 / Git Bash Python
 				filepath.Join(sidecarDir, ".venv", "bin", "python"),
 			}
 		} else {
@@ -172,6 +189,13 @@ func (m *SidecarManager) Start(ctx context.Context) (*HTTPClient, error) {
 		return c, nil
 	}
 	m.mu.Unlock()
+
+	if m.cfg.SidecarDir == "" {
+		m.cfg.SidecarDir = ManagedSidecarDir()
+	}
+	if err := sidecar.ExtractTo(m.cfg.SidecarDir); err != nil {
+		return nil, err
+	}
 
 	py, err := ResolvePython(m.cfg.SidecarDir, m.cfg.PythonPath)
 	if err != nil {
