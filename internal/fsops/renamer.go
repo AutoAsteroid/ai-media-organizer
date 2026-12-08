@@ -37,7 +37,11 @@ type RenamePatternRequest struct {
 type RenamePreviewRow struct {
 	MediaID        string   `json:"media_id"`
 	ThumbURL       string   `json:"thumb_url"`
+	MediaURL       string   `json:"media_url"`
 	MediaType      string   `json:"media_type"`
+	Width          int      `json:"width"`
+	Height         int      `json:"height"`
+	SizeBytes      int64    `json:"size_bytes"`
 	SrcPath        string   `json:"src_path"`
 	CurrentName    string   `json:"current_name"`
 	NewName        string   `json:"new_name"`

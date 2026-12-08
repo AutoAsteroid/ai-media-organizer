@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -338,5 +339,61 @@ func TestSuggestSearchQueriesAdaptive(t *testing.T) {
 		if p == "Review" {
 			t.Fatalf("Review must never appear in suggestion pills: %v", folderOnly)
 		}
+	}
+}
+
+func TestDefaultTagTaxonomyAndMeanCenteredScoring(t *testing.T) {
+	tax := classifier.DefaultTagTaxonomy()
+	if len(tax) < 100 {
+		t.Fatalf("expected >= 100 taxonomy tags, got %d", len(tax))
+	}
+	seen := make(map[string]bool, len(tax))
+	for _, entry := range tax {
+		if entry.Tag == "" || seen[entry.Tag] {
+			t.Fatalf("duplicate or empty taxonomy tag: %+v", entry)
+		}
+		seen[entry.Tag] = true
+		if !strings.HasPrefix(entry.Prompt, "a photo of ") {
+			t.Fatalf("expected CLIP 'a photo of ' prompt prefix, got %q", entry.Prompt)
+		}
+	}
+	for _, required := range []string{
+		"bridge_landmark", "indoor_gathering", "group_selfie", "portrait",
+		"chat_screenshot", "app_screenshot", "receipt_invoice", "document_page",
+		"food_meal", "pet_animal", "car_vehicle", "sunset_sky", "beach_ocean",
+		"mountain_hike", "night_city", "meme_graphic", "gaming_capture", "workspace_desk",
+	} {
+		if !seen[required] {
+			t.Fatalf("expected required taxonomy tag %q", required)
+		}
+	}
+
+	// Simulate a catch-all vector that scores ~0.707 raw similarity across all 3 orthogonal
+	// media items, while each specific tag scores slightly lower raw cosine (~0.65) on its
+	// own item and 0 on the others. Mean-centering/z-score must assign the specific tags.
+	embs := []db.MediaEmbedding{
+		{MediaID: "img_bridge", ModelName: "ViT-B-32", Vector: []float32{1, 0, 0, 0}},
+		{MediaID: "img_chat", ModelName: "ViT-B-32", Vector: []float32{0, 1, 0, 0}},
+		{MediaID: "img_sunset", ModelName: "ViT-B-32", Vector: []float32{0, 0, 1, 0}},
+	}
+	tags := []string{"catch_all", "bridge_landmark", "chat_screenshot", "sunset_sky"}
+	tagVecs := map[string][]float32{
+		"catch_all":       {0.57, 0.57, 0.57, 0.16},
+		"bridge_landmark": {0.52, 0, 0, 0.854},
+		"chat_screenshot": {0, 0.52, 0, 0.854},
+		"sunset_sky":      {0, 0, 0.52, 0.854},
+	}
+	assigned := classifier.AssignMeanCenteredTags(embs, tags, tagVecs, "ViT-B-32")
+	if assigned["img_bridge"] != "bridge_landmark" || assigned["img_chat"] != "chat_screenshot" || assigned["img_sunset"] != "sunset_sky" {
+		t.Fatalf("expected diverse specific tags overriding catch_all, got %+v", assigned)
+	}
+
+	// Single-item workspace (zero variance) must fall back cleanly to raw argmax.
+	single := classifier.AssignMeanCenteredTags(embs[:1], tags, map[string][]float32{
+		"bridge_landmark": {0.95, 0, 0, 0.31},
+		"chat_screenshot": {0, 1, 0, 0},
+	}, "ViT-B-32")
+	if single["img_bridge"] != "bridge_landmark" {
+		t.Fatalf("expected single-item raw argmax fallback 'bridge_landmark', got %+v", single)
 	}
 }

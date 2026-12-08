@@ -6,11 +6,13 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  Maximize2,
   PenLine,
   Sparkles,
   Video,
 } from "lucide-react";
 import { backend } from "../lib/bridge";
+import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
 import type {
   BatchRenamePreview,
   FolderDTO,
@@ -63,6 +65,7 @@ export function SmartRenamerTab({
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
   const [applyMessage, setApplyMessage] = useState("");
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const reqSeqRef = useRef(0);
@@ -86,7 +89,28 @@ export function SmartRenamerTab({
   useEffect(() => {
     setError("");
     setApplyMessage("");
+    setPreviewIndex(null);
   }, [workspace.id]);
+
+  const previewItems = useMemo<PreviewMediaItem[]>(
+    () =>
+      (preview?.rows || []).map((r) => ({
+        id: r.media_id,
+        filename: r.current_name,
+        media_url: r.media_url,
+        thumb_url: r.thumb_url,
+        source_path: r.src_path,
+        media_type: r.media_type,
+        size_bytes: r.size_bytes,
+        width: r.width,
+        height: r.height,
+        date_iso: r.date_taken_iso,
+        badge: r.collision ? "Collision -> _1" : r.category,
+        badgeColorClass: r.collision ? "bg-amber-600 text-white" : "bg-indigo-600 text-white",
+        subtitle: `${r.current_name} → ${r.new_name}`,
+      })),
+    [preview],
+  );
 
   const currentReq = useMemo<RenamePatternRequest>(
     () => ({
@@ -392,18 +416,18 @@ export function SmartRenamerTab({
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full table-fixed border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="w-16 px-3 py-2.5">Thumb</th>
+                  <th className="w-[104px] px-3 py-2.5">Thumb</th>
                   <th className="px-3 py-2.5">Current Filename</th>
-                  <th className="w-8 px-1 py-2.5 text-center"></th>
+                  <th className="w-9 px-1 py-2.5 text-center"></th>
                   <th className="px-3 py-2.5">New Filename</th>
-                  <th className="px-3 py-2.5">Status / Collision Check</th>
+                  <th className="w-[215px] px-3 py-2.5">Status / Collision Check</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {preview.rows.map((row) => {
+                {preview.rows.map((row, idx) => {
                   const isCollision = row.collision || row.status === "collision_resolved";
                   const isMissing = row.status === "missing_source" || row.status === "error";
                   const isUnchanged = row.status === "unchanged";
@@ -420,44 +444,54 @@ export function SmartRenamerTab({
                       }
                     >
                       <td className="px-3 py-2">
-                        <div className="flex h-10 w-12 items-center justify-center overflow-hidden rounded border border-slate-800 bg-slate-950">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewIndex(idx)}
+                          title="Click to inspect full-resolution preview"
+                          className="group relative flex h-20 w-20 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-slate-950 transition hover:border-indigo-500"
+                        >
                           {row.thumb_url ? (
                             <img
                               src={row.thumb_url}
                               alt={row.current_name}
-                              className="h-full w-full object-contain"
+                              className="h-full w-full rounded-lg object-cover"
                               loading="lazy"
                             />
                           ) : row.media_type === "video" ? (
-                            <Video className="h-4 w-4 text-slate-500" />
+                            <Video className="h-6 w-6 text-slate-500" />
                           ) : (
-                            <FileText className="h-4 w-4 text-slate-500" />
+                            <FileText className="h-6 w-6 text-slate-500" />
                           )}
-                        </div>
+                          <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-black/75 p-1 text-slate-200 opacity-0 transition group-hover:opacity-100">
+                            <Maximize2 className="h-3 w-3" />
+                          </span>
+                        </button>
                       </td>
 
-                      <td className="max-w-[260px] px-3 py-2">
+                      <td className="px-3 py-2 align-middle">
                         <p className="truncate font-mono text-slate-200" title={row.src_path}>
                           {row.current_name}
                         </p>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                           <span>{row.date_taken_iso}</span>
                           <span>•</span>
                           <span>{row.category}</span>
                           {usesTagToken && (
                             <>
                               <span>•</span>
-                              <span className="text-indigo-300/90">tag: {row.ai_tag}</span>
+                              <span className="rounded bg-indigo-950/70 px-1.5 py-0.5 text-indigo-300">
+                                tag: {row.ai_tag}
+                              </span>
                             </>
                           )}
                         </div>
                       </td>
 
-                      <td className="px-1 py-2 text-center text-slate-500">
+                      <td className="px-1 py-2 text-center align-middle text-slate-500">
                         <ArrowRight className="inline h-3.5 w-3.5" />
                       </td>
 
-                      <td className="max-w-[280px] px-3 py-2">
+                      <td className="px-3 py-2 align-middle">
                         <p
                           title={row.dst_path}
                           className={`truncate font-mono font-medium ${
@@ -473,13 +507,13 @@ export function SmartRenamerTab({
                           {row.new_name}
                         </p>
                         {row.companion_exts && row.companion_exts.length > 0 && (
-                          <p className="mt-0.5 text-[10px] text-indigo-300/80">
+                          <p className="mt-1 text-[11px] text-indigo-300/80">
                             Co-renames {row.companion_exts.join(", ")} sidecar
                           </p>
                         )}
                       </td>
 
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 align-middle whitespace-nowrap">
                         {isCollision ? (
                           <span
                             title={row.collided_from ? `Resolved collision from ${row.collided_from}` : row.status_note}
@@ -511,6 +545,14 @@ export function SmartRenamerTab({
           </div>
         )}
       </div>
+
+      <MediaPreviewModal
+        open={previewIndex !== null}
+        items={previewItems}
+        index={previewIndex ?? 0}
+        onIndexChange={setPreviewIndex}
+        onClose={() => setPreviewIndex(null)}
+      />
     </div>
   );
 }

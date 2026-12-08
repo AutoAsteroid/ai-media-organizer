@@ -404,7 +404,11 @@ export interface RenamePatternRequest {
 export interface RenamePreviewRow {
   media_id: string;
   thumb_url: string;
+  media_url: string;
   media_type: string;
+  width: number;
+  height: number;
+  size_bytes: number;
   src_path: string;
   current_name: string;
   new_name: string;

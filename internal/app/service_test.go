@@ -817,7 +817,7 @@ func TestServicePreviewAndApplyBatchRenameWithCachedTagAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewBatchRename: %v", err)
 	}
-	if prev.TotalFiles != 1 || prev.RenameCount != 1 || prev.Rows[0].ThumbURL == "" {
+	if prev.TotalFiles != 1 || prev.RenameCount != 1 || prev.Rows[0].ThumbURL == "" || prev.Rows[0].MediaURL == "" {
 		t.Fatalf("unexpected rename preview: %+v", prev)
 	}
 	if prev.Rows[0].AITag == "" || prev.Rows[0].AITag == "Untagged" {

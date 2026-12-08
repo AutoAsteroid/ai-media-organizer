@@ -19,7 +19,7 @@ const (
 	DefaultSearchLimit = 100
 	// DefaultMinSearchScore hides low-relevance cosine similarity noise (< 18%).
 	DefaultMinSearchScore = 0.18
-	maxQueryVectorCache   = 256
+	maxQueryVectorCache   = 512
 )
 
 var defaultFallbackSuggestionTags = []string{"screenshots", "receipts", "outdoor sunset"}
@@ -571,60 +571,4 @@ func loadSuggestionTagVectors(
 		}
 	}
 	return tagVecs
-}
-
-// ResolveCachedAITags returns the highest-scoring curated vocabulary tag for each
-// item with a stored embedding in workspaceID, using cached tag vectors (or the already-loaded
-// text encoder if available) with zero new image inference.
-func ResolveCachedAITags(
-	ctx context.Context,
-	r *repo.Repo,
-	emb ai.Embedder,
-	cache *QueryVectorCache,
-	workspaceID, modelID string,
-) map[string]string {
-	embs, err := r.ListWorkspaceEmbeddings(ctx, workspaceID)
-	if err != nil || len(embs) == 0 {
-		return nil
-	}
-	targetModel := strings.TrimSpace(modelID)
-	if targetModel == "" {
-		targetModel = embs[0].ModelName
-	}
-
-	tags := DefaultSearchSuggestionTags()
-	tagVecs := loadSuggestionTagVectors(ctx, emb, cache, targetModel, tags)
-	if len(tagVecs) == 0 {
-		return nil
-	}
-
-	out := make(map[string]string, len(embs))
-	for _, e := range embs {
-		if len(e.Vector) == 0 {
-			continue
-		}
-		if targetModel != "" && e.ModelName != "" && e.ModelName != targetModel {
-			continue
-		}
-		bestTag := ""
-		bestScore := 0.0
-		for _, tag := range tags {
-			tVec := tagVecs[tag]
-			if len(tVec) != len(e.Vector) {
-				continue
-			}
-			sc := ai.CosineSimilarity(tVec, e.Vector)
-			if math.IsNaN(sc) || math.IsInf(sc, 0) {
-				continue
-			}
-			if sc > bestScore {
-				bestScore = sc
-				bestTag = tag
-			}
-		}
-		if bestTag != "" {
-			out[e.MediaID] = bestTag
-		}
-	}
-	return out
 }

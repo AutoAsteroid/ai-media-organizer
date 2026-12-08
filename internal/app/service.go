@@ -1504,12 +1504,19 @@ func (s *Service) PreviewBatchRename(workspaceID string, req fsops.RenamePattern
 		Status:      db.MediaStatusActive,
 	})
 	if err == nil {
-		thumbByID := make(map[string]string, len(items))
+		byID := make(map[string]db.MediaItem, len(items))
 		for _, it := range items {
-			thumbByID[it.ID] = ThumbURL(ws.ID, it.ThumbPath)
+			byID[it.ID] = it
 		}
 		for i := range preview.Rows {
-			preview.Rows[i].ThumbURL = thumbByID[preview.Rows[i].MediaID]
+			if it, ok := byID[preview.Rows[i].MediaID]; ok {
+				w, h, _ := mediaDimensionsAndDate(it)
+				preview.Rows[i].ThumbURL = ThumbURL(ws.ID, it.ThumbPath)
+				preview.Rows[i].MediaURL = MediaURL(ws.ID, it.ID)
+				preview.Rows[i].Width = w
+				preview.Rows[i].Height = h
+				preview.Rows[i].SizeBytes = it.SizeBytes
+			}
 		}
 	}
 	return preview, nil
