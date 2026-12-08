@@ -74,10 +74,10 @@ export function OrganizerSplitPane({
   const [minMargin, setMinMargin] = useState(view.workspace.min_margin);
   const [wImg, setWImg] = useState(view.workspace.w_img);
 
-  // Method 2: Teach by Example selection state
-  const [selectedExampleIDs, setSelectedExampleIDs] = useState<string[]>([]);
-  const [exampleTargetFolderID, setExampleTargetFolderID] = useState<string>("");
-  const [exampleBusy, setExampleBusy] = useState(false);
+  // Multi-select manual assignment state (available in every method; manual items guide Method 2)
+  const [selectedManualIDs, setSelectedManualIDs] = useState<string[]>([]);
+  const [manualTargetFolderID, setManualTargetFolderID] = useState<string>("");
+  const [manualBusy, setManualBusy] = useState(false);
 
   // Method 3: Auto-Discover embedded clustering controls
   const [clusterMethod, setClusterMethod] = useState<"kmeans" | "hdbscan">("kmeans");
@@ -282,19 +282,13 @@ export function OrganizerSplitPane({
     onViewChange(updated);
   };
 
-  const seedOnDrop = activeMethod === "examples";
-
   const handleAssignToFolder = async (mediaID: string, folderID: string) => {
-    if (seedOnDrop) {
-      const ready = await onEnsureEmbeddings();
-      if (!ready) return;
-    }
-    const updated = await backend().AssignManual(view.workspace.id, mediaID, folderID, seedOnDrop, classifyOpts());
+    const updated = await backend().AssignManual(view.workspace.id, mediaID, folderID, false, classifyOpts());
     onViewChange(updated);
   };
 
-  const toggleExampleSelection = (mediaID: string) => {
-    setSelectedExampleIDs((prev) =>
+  const toggleManualSelection = (mediaID: string) => {
+    setSelectedManualIDs((prev) =>
       prev.includes(mediaID) ? prev.filter((id) => id !== mediaID) : [...prev, mediaID],
     );
   };
@@ -423,32 +417,33 @@ export function OrganizerSplitPane({
     return ordered;
   }, [view.folders]);
 
-  const nonSystemFolders = useMemo(() => sortedFolders.filter((f) => !f.is_system), [sortedFolders]);
-  const effectiveExampleTarget =
-    exampleTargetFolderID && nonSystemFolders.some((f) => f.id === exampleTargetFolderID)
-      ? exampleTargetFolderID
-      : nonSystemFolders[0]?.id || "";
+  const assignableFolders = useMemo(
+    () => sortedFolders.filter((f) => !(f.is_system && f.name === "Duplicates")),
+    [sortedFolders],
+  );
+  const effectiveManualTarget =
+    manualTargetFolderID && assignableFolders.some((f) => f.id === manualTargetFolderID)
+      ? manualTargetFolderID
+      : assignableFolders[0]?.id || "";
 
-  const handleAssignSelectedAsExamples = async () => {
-    if (selectedExampleIDs.length === 0 || !effectiveExampleTarget) return;
-    const ready = await onEnsureEmbeddings();
-    if (!ready) return;
-    setExampleBusy(true);
+  const handleAssignSelectedManual = async () => {
+    if (selectedManualIDs.length === 0 || !effectiveManualTarget) return;
+    setManualBusy(true);
     try {
       let latestView: WorkspaceViewDTO | null = null;
-      for (const mid of selectedExampleIDs) {
+      for (const mid of selectedManualIDs) {
         latestView = await backend().AssignManual(
           view.workspace.id,
           mid,
-          effectiveExampleTarget,
-          true,
+          effectiveManualTarget,
+          false,
           classifyOpts(),
         );
       }
-      setSelectedExampleIDs([]);
+      setSelectedManualIDs([]);
       if (latestView) onViewChange(latestView);
     } finally {
-      setExampleBusy(false);
+      setManualBusy(false);
     }
   };
 
@@ -480,7 +475,7 @@ export function OrganizerSplitPane({
               }`}
             >
               <GraduationCap className="h-3.5 w-3.5" />
-              Method 2: Teach by Example (You Sort a Few, AI Finishes)
+              Method 2: Sort by Manual (Assign a Few, AI Finishes)
             </button>
             <button
               type="button"
@@ -540,49 +535,9 @@ export function OrganizerSplitPane({
 
         {activeMethod === "examples" && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-900/50 bg-emerald-950/20 px-3.5 py-2.5 text-xs">
-            <div className="space-y-1">
-              <p className="text-slate-200">
-                <strong>Step 1:</strong> Create your folders on the left.{" "}
-                <strong>Step 2:</strong> Drag 3–5 sample files into each folder (or select files below &amp; click{" "}
-                <em>Assign as Example</em>).{" "}
-                <strong>Step 3:</strong> Click <em>Sort Remaining by Examples</em>.
-              </p>
-              {selectedExampleIDs.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <span className="font-medium text-emerald-300">{selectedExampleIDs.length} selected:</span>
-                  <select
-                    value={effectiveExampleTarget}
-                    onChange={(e) => setExampleTargetFolderID(e.target.value)}
-                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
-                  >
-                    {nonSystemFolders.length === 0 ? (
-                      <option value="">Create a folder first</option>
-                    ) : (
-                      nonSystemFolders.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.rel_path || f.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={exampleBusy || !effectiveExampleTarget}
-                    onClick={() => void handleAssignSelectedAsExamples()}
-                    className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    {exampleBusy ? "Assigning..." : "Assign as Example"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedExampleIDs([])}
-                    className="rounded px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
-            </div>
+            <p className="text-slate-200">
+              Create your folders on the left, assign 3–5 manual files into each folder by dragging them or selecting items below and clicking <strong>Assign Manually</strong>, then click <strong>Sort Remaining by Manual</strong> so AI uses all manual items to sort the rest.
+            </p>
 
             <div className="flex shrink-0 items-center gap-2">
               <button
@@ -599,7 +554,7 @@ export function OrganizerSplitPane({
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {aiBusy ? "Sorting..." : "Sort Remaining by Examples"}
+                {aiBusy ? "Sorting..." : "Sort Remaining by Manual"}
               </button>
             </div>
           </div>
@@ -727,6 +682,47 @@ export function OrganizerSplitPane({
             {discoverError && <p className="text-rose-300">{discoverError}</p>}
           </div>
         )}
+
+        {selectedManualIDs.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-700/60 bg-emerald-950/35 px-3.5 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-emerald-300">{selectedManualIDs.length} selected for manual assignment:</span>
+              <select
+                value={effectiveManualTarget}
+                onChange={(e) => setManualTargetFolderID(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+              >
+                {assignableFolders.length === 0 ? (
+                  <option value="">Create a folder first</option>
+                ) : (
+                  assignableFolders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.rel_path || f.name}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                disabled={manualBusy || !effectiveManualTarget}
+                onClick={() => void handleAssignSelectedManual()}
+                className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {manualBusy ? "Assigning..." : "Assign Manually"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedManualIDs([])}
+                className="rounded px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                Clear
+              </button>
+            </div>
+            <span className="text-[11px] text-emerald-200/80">
+              All manual items are also used as visual guides in Method 2.
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -811,10 +807,10 @@ export function OrganizerSplitPane({
                   <span className="truncate font-medium">{f.name}</span>
                   {f.seed_count > 0 && (
                     <span
-                      title={`${f.seed_count} Teach-by-Example seed file(s)`}
+                      title={`${f.seed_count} manual file(s) (also used as visual guides in Method 2)`}
                       className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
                     >
-                      {f.seed_count} {f.seed_count === 1 ? "example" : "examples"}
+                      {f.seed_count} manual
                     </span>
                   )}
                   {folderRules.length > 0 && (
@@ -1022,9 +1018,9 @@ export function OrganizerSplitPane({
                       <MediaCard
                         key={it.media_id}
                         item={it}
-                        selectable={activeMethod === "examples"}
-                        selected={selectedExampleIDs.includes(it.media_id)}
-                        onToggleSelect={() => toggleExampleSelection(it.media_id)}
+                        selectable
+                        selected={selectedManualIDs.includes(it.media_id)}
+                        onToggleSelect={() => toggleManualSelection(it.media_id)}
                         onPreview={() => setPreviewIndex(vRow.index * cols + colIdx)}
                         onDragStart={() => setDraggedMediaID(it.media_id)}
                         onDragEnd={() => {
@@ -1309,7 +1305,7 @@ function MediaCard({
                 e.stopPropagation();
                 onToggleSelect?.();
               }}
-              title="Select as Teach-by-Example sample"
+              title="Select item to assign manually"
               className={`rounded border p-1 transition ${
                 selected
                   ? "border-emerald-400 bg-emerald-600 text-white"

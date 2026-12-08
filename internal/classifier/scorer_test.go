@@ -305,3 +305,79 @@ func TestManualDragDoesNotReclassifyOtherItems(t *testing.T) {
 		t.Fatalf("expected unrelated i2 to stay in Other (never swept into Review on drag), got %+v", byID["i2"])
 	}
 }
+
+func TestManualAssignmentsGuideMethod2Classification(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("ManualGuide", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.EnsureReviewFolder(ctx, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	pets, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Pets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	food, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Food"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "dog1", WorkspaceID: ws.ID, SourcePath: "/src/dog1.jpg", Filename: "dog1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "d1", FileModifiedAt: now},
+		{ID: "dog2", WorkspaceID: ws.ID, SourcePath: "/src/dog2.jpg", Filename: "dog2.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "d2", FileModifiedAt: now},
+		{ID: "food1", WorkspaceID: ws.ID, SourcePath: "/src/food1.jpg", Filename: "food1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "f1", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertMediaEmbeddings(ctx, []db.MediaEmbedding{
+		{MediaID: "dog1", ModelName: "ViT-B-32", Vector: []float32{1, 0, 0}},
+		{MediaID: "dog2", ModelName: "ViT-B-32", Vector: []float32{0.98, 0.02, 0}},
+		{MediaID: "food1", ModelName: "ViT-B-32", Vector: []float32{0, 1, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, err := classifier.NewSession(ctx, r, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := classifier.OptionsFromWorkspace(ws)
+
+	// Assign dog1 and food1 manually (markAsSeed=false, as done from universal multi-select).
+	if _, err := sess.AssignManual(ctx, "dog1", pets.ID, false, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.AssignManual(ctx, "food1", food.ID, false, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	// Running Method 2 classification must automatically use all manual items as guide centroids.
+	res, err := sess.ClassifyAll(ctx, opts)
+	if err != nil {
+		t.Fatalf("ClassifyAll: %v", err)
+	}
+	byID := make(map[string]db.Assignment)
+	for _, a := range res.Assignments {
+		byID[a.MediaID] = a
+	}
+	if byID["dog2"].FolderID == nil || *byID["dog2"].FolderID != pets.ID || byID["dog2"].Source != db.SourceAI {
+		t.Fatalf("expected dog2 to match Pets via manual centroid guide, got %+v", byID["dog2"])
+	}
+	gotPets, err := r.GetFolder(ctx, pets.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPets.SeedCount != 1 || len(gotPets.ImageCentroid) != 3 {
+		t.Fatalf("expected Pets centroid populated from manual item, got SeedCount=%d len=%d", gotPets.SeedCount, len(gotPets.ImageCentroid))
+	}
+}

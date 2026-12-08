@@ -245,6 +245,10 @@ func (s *Session) ClassifyAll(ctx context.Context, opts ClassifyOptions) (Classi
 		}
 	}
 
+	if err := s.syncManualCentroids(ctx); err != nil {
+		return ClassifyResult{}, err
+	}
+
 	now := time.Now().UTC()
 	res := ClassifyResult{
 		TotalItems:  len(s.items),
@@ -442,6 +446,10 @@ func (s *Session) AssignManual(
 		prevSeedFolderID = *prev.FolderID
 	}
 
+	if err := s.syncManualCentroids(ctx); err != nil {
+		return ClassifyResult{}, err
+	}
+
 	now := time.Now().UTC()
 	source := db.SourceManual
 	if target.IsSystem {
@@ -538,6 +546,28 @@ func (s *Session) UnlockAssignment(ctx context.Context, mediaID string, opts Cla
 	return s.ClassifyAll(ctx, opts)
 }
 
+func (s *Session) syncManualCentroids(ctx context.Context) error {
+	for _, f := range s.folders {
+		if f.IsSystem {
+			continue
+		}
+		hasManualOrSeed := false
+		for _, a := range s.assignments {
+			if a.FolderID != nil && *a.FolderID == f.ID && (a.IsSeed || a.Source == db.SourceManual) {
+				hasManualOrSeed = true
+				break
+			}
+		}
+		if !hasManualOrSeed && f.SeedCount == 0 {
+			continue
+		}
+		if err := s.recomputeFolderCentroid(ctx, f.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Session) recomputeFolderCentroid(ctx context.Context, folderID string) error {
 	f, ok := s.folderByID[folderID]
 	if !ok || f.IsSystem {
@@ -545,7 +575,7 @@ func (s *Session) recomputeFolderCentroid(ctx context.Context, folderID string) 
 	}
 	var seedVecs [][]float32
 	for mid, a := range s.assignments {
-		if a.IsSeed && a.FolderID != nil && *a.FolderID == folderID {
+		if (a.IsSeed || a.Source == db.SourceManual) && a.FolderID != nil && *a.FolderID == folderID {
 			if vec := s.embeddings[mid]; len(vec) > 0 {
 				seedVecs = append(seedVecs, vec)
 			}
