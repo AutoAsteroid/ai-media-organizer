@@ -13,6 +13,7 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
 )
 
 // ApplyOptions configures dry-run planning and execution.
@@ -80,6 +81,7 @@ type DryRunPlan struct {
 	CopyCount             int                          `json:"copy_count"`
 	MoveCount             int                          `json:"move_count"`
 	DestToDestMoveCount   int                          `json:"dest_to_dest_move_count"`
+	AlreadySyncedCount    int                          `json:"already_synced_count"`
 	CrossVolumeCount      int                          `json:"cross_volume_count"`
 	ReviewCount           int                          `json:"review_count"`
 	EmbeddedCount         int                          `json:"embedded_count"`
@@ -232,6 +234,24 @@ func PlanApply(
 			continue
 		}
 
+		isDestToDest := isUnderDir(it.SourcePath, absDest)
+		opType := db.OpCopy
+		if isDestToDest || mode == db.ApplyModeMove {
+			opType = db.OpMove
+		}
+
+		// In Copy mode, skip items (and companions) whose exact content already exists
+		// at the target destination path instead of creating duplicate "(1)" copies.
+		if opType == db.OpCopy {
+			if synced, keys := isAlreadySyncedCopyTarget(it, rawDst, compExts, reserved); synced {
+				for _, k := range keys {
+					reserved[k] = struct{}{}
+				}
+				plan.AlreadySyncedCount++
+				continue
+			}
+		}
+
 		resolvedDst, collided := resolveUniquePath(rawDst, reserved)
 		if collided {
 			plan.Collisions = append(plan.Collisions, CollisionInfo{
@@ -240,12 +260,6 @@ func PlanApply(
 				ResolvedDst: resolvedDst,
 				SourcePath:  it.SourcePath,
 			})
-		}
-
-		isDestToDest := isUnderDir(it.SourcePath, absDest)
-		opType := db.OpCopy
-		if isDestToDest || mode == db.ApplyModeMove {
-			opType = db.OpMove
 		}
 		if opType == db.OpMove {
 			plan.MoveCount++
@@ -457,6 +471,56 @@ func canonicalPathKey(p string) string {
 		return strings.ToLower(clean)
 	}
 	return clean
+}
+
+func isAlreadySyncedCopyTarget(
+	it db.MediaItem,
+	rawDst string,
+	compExts []string,
+	reserved map[string]struct{},
+) (bool, []string) {
+	if it.XXHash64 == "" {
+		return false, nil
+	}
+	rawKey := canonicalPathKey(rawDst)
+	if _, inPlan := reserved[rawKey]; inPlan {
+		return false, nil
+	}
+	dstInfo, err := os.Stat(rawDst)
+	if err != nil || dstInfo.IsDir() || dstInfo.Size() != it.SizeBytes {
+		return false, nil
+	}
+	dstHash, err := scanner.ComputeXXHash64(rawDst)
+	if err != nil || dstHash != it.XXHash64 {
+		return false, nil
+	}
+
+	keysToReserve := []string{rawKey}
+	for _, comp := range FindCompanions(it.SourcePath, compExts) {
+		rawCompDst := companionDstPath(rawDst, comp)
+		compKey := canonicalPathKey(rawCompDst)
+		if _, inPlan := reserved[compKey]; inPlan {
+			return false, nil
+		}
+		srcCompInfo, err := os.Stat(comp.SrcPath)
+		if err != nil {
+			return false, nil
+		}
+		dstCompInfo, err := os.Stat(rawCompDst)
+		if err != nil || dstCompInfo.IsDir() || dstCompInfo.Size() != srcCompInfo.Size() {
+			return false, nil
+		}
+		srcCompHash, err := scanner.ComputeXXHash64(comp.SrcPath)
+		if err != nil {
+			return false, nil
+		}
+		dstCompHash, err := scanner.ComputeXXHash64(rawCompDst)
+		if err != nil || dstCompHash != srcCompHash {
+			return false, nil
+		}
+		keysToReserve = append(keysToReserve, compKey)
+	}
+	return true, keysToReserve
 }
 
 func isUnderDir(filePath, dirPath string) bool {

@@ -406,7 +406,7 @@ export function OrganizerSplitPane({
           </div>
 
           <span className="text-[11px] text-slate-400">
-            Preview changes stay inside the app until you click <strong className="text-emerald-300">Review &amp; Move/Copy to Disk</strong>
+            Preview changes stay inside the app until you click <strong className="text-emerald-300">Review &amp; Apply to Disk</strong>
           </span>
         </div>
 

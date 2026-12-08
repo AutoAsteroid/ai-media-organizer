@@ -246,6 +246,7 @@ export interface DryRunPlan {
   copy_count: number;
   move_count: number;
   dest_to_dest_move_count: number;
+  already_synced_count: number;
   cross_volume_count: number;
   review_count: number;
   embedded_count: number;
@@ -253,6 +254,13 @@ export interface DryRunPlan {
   by_folder: Record<string, { rel_folder: string; file_count: number; total_bytes: number }>;
   collisions?: CollisionInfo[];
   missing_sources?: MissingSourceInfo[];
+}
+
+export interface ExecProgress {
+  phase: string;
+  processed: number;
+  total: number;
+  current: string;
 }
 
 export interface ApplyBatch {

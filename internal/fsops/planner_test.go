@@ -270,6 +270,16 @@ func TestDefaultCopyAndDestToDestAlwaysMove(t *testing.T) {
 		t.Fatal("expected moved Sorted/internal.jpg on disk")
 	}
 
+	// Re-planning immediately in default Copy mode must recognize ext1 is already synced
+	// and report 0 pending files & 0 collisions instead of creating "ext (1).jpg".
+	replan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil {
+		t.Fatalf("replan after apply: %v", err)
+	}
+	if replan.TotalFiles != 0 || len(replan.Collisions) != 0 || replan.AlreadySyncedCount != 1 {
+		t.Fatalf("expected TotalFiles=0 Collisions=0 AlreadySyncedCount=1 on replan, got %+v", replan)
+	}
+
 	undoRes, err := fsops.UndoBatch(ctx, r, res.Batch.ID, nil)
 	if err != nil || undoRes.Status != db.BatchStatusUndone {
 		t.Fatalf("UndoBatch mixed: %+v err=%v", undoRes, err)
