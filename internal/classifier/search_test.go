@@ -227,3 +227,116 @@ func TestSearchWorkspaceByTextAndConcurrentQueryCache(t *testing.T) {
 		t.Fatalf("expected bounded cache size <= 4, got %d", cache.Len())
 	}
 }
+
+func TestSuggestSearchQueriesAdaptive(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("AdaptiveSuggest", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.EnsureReviewFolder(ctx, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. No user folders and no embeddings -> fallback defaults.
+	fallback, err := classifier.SuggestSearchQueries(ctx, r, nil, nil, ws.ID, "ViT-B-32")
+	if err != nil {
+		t.Fatalf("fallback SuggestSearchQueries: %v", err)
+	}
+	wantFallback := []string{"screenshots", "receipts", "outdoor sunset"}
+	if len(fallback) != len(wantFallback) {
+		t.Fatalf("expected %v, got %v", wantFallback, fallback)
+	}
+	for i := range wantFallback {
+		if fallback[i] != wantFallback[i] {
+			t.Fatalf("expected fallback[%d]=%q, got %q (%v)", i, wantFallback[i], fallback[i], fallback)
+		}
+	}
+
+	// 2. One user folder + embeddings -> folder name first + matched CLIP tags guaranteeing hits.
+	f1, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Travel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "pet1", WorkspaceID: ws.ID, SourcePath: "/src/pet1.jpg", Filename: "pet1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 100, XXHash64: "p1", FileModifiedAt: now, Status: db.MediaStatusActive},
+		{ID: "pet2", WorkspaceID: ws.ID, SourcePath: "/src/pet2.jpg", Filename: "pet2.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 100, XXHash64: "p2", FileModifiedAt: now, Status: db.MediaStatusActive},
+		{ID: "car1", WorkspaceID: ws.ID, SourcePath: "/src/car1.jpg", Filename: "car1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 100, XXHash64: "c1", FileModifiedAt: now, Status: db.MediaStatusActive},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertMediaEmbeddings(ctx, []db.MediaEmbedding{
+		{MediaID: "pet1", ModelName: "ViT-B-32", Vector: []float32{1, 0, 0}},
+		{MediaID: "pet2", ModelName: "ViT-B-32", Vector: []float32{0.99, 0.141, 0}},
+		{MediaID: "car1", ModelName: "ViT-B-32", Vector: []float32{0, 1, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	emb := &countingTextEmbedder{
+		vecs: map[string][]float32{
+			"pets":        {1, 0, 0},
+			"cars":        {0, 1, 0},
+			"screenshots": {0, 0, 1}, // orthogonal -> 0 hits
+			"receipts":    {0, 0, 1}, // orthogonal -> 0 hits
+		},
+	}
+	cache := classifier.NewQueryVectorCache(64)
+	mixed, err := classifier.SuggestSearchQueries(ctx, r, emb, cache, ws.ID, "ViT-B-32")
+	if err != nil {
+		t.Fatalf("mixed SuggestSearchQueries: %v", err)
+	}
+	if len(mixed) != 3 || mixed[0] != "Travel" || mixed[1] != "pets" || mixed[2] != "cars" {
+		t.Fatalf("expected [Travel pets cars], got %v", mixed)
+	}
+
+	// Verify cached tag vectors make a second call hit 0 additional sidecar calls.
+	if _, err := classifier.SuggestSearchQueries(ctx, r, emb, cache, ws.ID, "ViT-B-32"); err != nil {
+		t.Fatal(err)
+	}
+	if emb.calls.Load() != 1 {
+		t.Fatalf("expected cached tag vectors (1 embed call total), got %d", emb.calls.Load())
+	}
+
+	// 3. >= 3 user folders -> returns top 3 user folders without invoking embedder.
+	f2, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Pets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f3, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Cars"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "pet1", WorkspaceID: ws.ID, FolderID: &f2.ID, Source: db.SourceManual, UpdatedAt: now},
+		{MediaID: "pet2", WorkspaceID: ws.ID, FolderID: &f2.ID, Source: db.SourceManual, UpdatedAt: now},
+		{MediaID: "car1", WorkspaceID: ws.ID, FolderID: &f3.ID, Source: db.SourceManual, UpdatedAt: now},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = f1
+	folderOnly, err := classifier.SuggestSearchQueries(ctx, r, emb, cache, ws.ID, "ViT-B-32")
+	if err != nil {
+		t.Fatalf("folderOnly SuggestSearchQueries: %v", err)
+	}
+	if len(folderOnly) != 3 || folderOnly[0] != "Pets" || folderOnly[1] != "Cars" || folderOnly[2] != "Documents" {
+		t.Fatalf("expected top 3 non-system folders [Pets Cars Documents], got %v", folderOnly)
+	}
+	for _, p := range folderOnly {
+		if p == "Review" {
+			t.Fatalf("Review must never appear in suggestion pills: %v", folderOnly)
+		}
+	}
+}

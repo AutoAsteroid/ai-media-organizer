@@ -1446,6 +1446,30 @@ func (s *Service) FindSimilarWithMinScore(workspaceID string, mediaID string, li
 	return searchMatchesToDTOs(workspaceID, matches), nil
 }
 
+// GetSearchSuggestions returns 3-4 workspace-adaptive quick search tags: up to 3 user
+// category folder names (excluding Review/system folders), supplemented when fewer than 3 exist
+// by top matching CLIP vocabulary tags scored against stored workspace embeddings.
+func (s *Service) GetSearchSuggestions(workspaceID string) ([]string, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	emb := s.embedder
+	s.mu.Unlock()
+
+	modelID := ws.AIModel
+	var loadedEmb ai.Embedder
+	if emb != nil {
+		if st, err := emb.Health(s.bgCtx()); err == nil && st.LoadedModel != "" {
+			modelID = st.LoadedModel
+			loadedEmb = emb
+		}
+	}
+	return classifier.SuggestSearchQueries(s.bgCtx(), s.repo, loadedEmb, s.queryVecCache, ws.ID, modelID)
+}
+
 func (s *Service) getSession(workspaceID string) (*classifier.Session, db.Workspace, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {

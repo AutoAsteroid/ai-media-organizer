@@ -64,6 +64,7 @@ interface WailsServiceBinding {
   SearchSemanticWithMinScore(workspaceID: string, query: string, limit: number, minScore: number): Promise<SemanticSearchResultDTO[]>;
   FindSimilar(workspaceID: string, mediaID: string, limit: number): Promise<SemanticSearchResultDTO[]>;
   FindSimilarWithMinScore(workspaceID: string, mediaID: string, limit: number, minScore: number): Promise<SemanticSearchResultDTO[]>;
+  GetSearchSuggestions(workspaceID: string): Promise<string[]>;
 }
 
 declare global {

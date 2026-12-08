@@ -752,4 +752,12 @@ func TestServiceSearchSemanticAndFindSimilar(t *testing.T) {
 	if len(similar) != 1 || similar[0].MediaID != view.Items[1].MediaID {
 		t.Fatalf("expected FindSimilar to exclude anchor and return item[1], got %+v", similar)
 	}
+
+	suggestions, err := svc.GetSearchSuggestions(ws.ID)
+	if err != nil {
+		t.Fatalf("GetSearchSuggestions: %v", err)
+	}
+	if len(suggestions) < 3 || suggestions[0] != "Landscapes" {
+		t.Fatalf("expected Landscapes first plus matched suggestions, got %v", suggestions)
+	}
 }

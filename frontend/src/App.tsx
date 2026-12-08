@@ -618,6 +618,7 @@ export default function App() {
             workspace={activeWS}
             folders={view?.folders || []}
             embeddedCount={(view?.items || []).filter((it) => it.has_embedding).length}
+            loadedModel={health?.sidecar_status.loaded_model || ""}
             similarTrigger={similarTrigger}
             onEnsureEmbeddings={ensureEmbeddingsReady}
             onViewChange={setView}

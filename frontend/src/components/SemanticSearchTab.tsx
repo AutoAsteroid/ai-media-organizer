@@ -30,6 +30,7 @@ interface Props {
   workspace: WorkspaceDTO;
   folders: FolderDTO[];
   embeddedCount: number;
+  loadedModel?: string;
   similarTrigger: FindSimilarTrigger | null;
   onEnsureEmbeddings: () => Promise<boolean>;
   onViewChange: (next: WorkspaceViewDTO) => void;
@@ -38,12 +39,13 @@ interface Props {
 
 const DEFAULT_MIN_MATCH_PCT = 18;
 const SEARCH_LIMIT = 150;
-const EXAMPLE_QUERIES = ["receipts", "outdoor sunset", "screenshots"];
+const FALLBACK_SUGGESTIONS = ["screenshots", "receipts", "outdoor sunset"];
 
 export function SemanticSearchTab({
   workspace,
   folders,
   embeddedCount,
+  loadedModel = "",
   similarTrigger,
   onEnsureEmbeddings,
   onViewChange,
@@ -65,6 +67,7 @@ export function SemanticSearchTab({
   const [targetFolderID, setTargetFolderID] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [suggestions, setSuggestions] = useState<string[]>(FALLBACK_SUGGESTIONS);
 
   const requestSeqRef = useRef(0);
   const lastSimilarNonceRef = useRef(0);
@@ -82,6 +85,47 @@ export function SemanticSearchTab({
     const firstNonSystem = assignableFolders.find((f) => !f.is_system);
     return firstNonSystem?.id || assignableFolders[0]?.id || "";
   }, [assignableFolders, targetFolderID]);
+
+  // Populate 3-4 workspace-adaptive suggestion pills (user folders + embedding-matched CLIP tags).
+  useEffect(() => {
+    let cancelled = false;
+    const folderPills = folders
+      .filter((f) => {
+        const lower = f.name.trim().toLowerCase();
+        return !f.is_system && lower !== "" && lower !== "review" && lower !== "duplicates";
+      })
+      .sort((a, b) => b.item_count - a.item_count || a.depth - b.depth || a.sort_order - b.sort_order)
+      .slice(0, 3)
+      .map((f) => f.name.trim());
+
+    if (folderPills.length >= 3) {
+      setSuggestions(folderPills);
+    } else if (embeddedCount === 0) {
+      const next = [...folderPills];
+      for (const fb of FALLBACK_SUGGESTIONS) {
+        if (next.length >= 3) break;
+        if (!next.some((x) => x.toLowerCase() === fb.toLowerCase())) {
+          next.push(fb);
+        }
+      }
+      setSuggestions(next);
+    }
+
+    void backend()
+      .GetSearchSuggestions(workspace.id)
+      .then((res) => {
+        if (!cancelled && res && res.length > 0) {
+          setSuggestions(res);
+        }
+      })
+      .catch(() => {
+        // Keep optimistic folder/fallback pills silently if sidecar is unavailable.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.id, folders, embeddedCount, loadedModel]);
 
   // Reset tab state cleanly when switching workspaces.
   useEffect(() => {
@@ -405,17 +449,17 @@ export function SemanticSearchTab({
             ) : (
               <div className="flex flex-wrap items-center gap-1.5 text-slate-400">
                 <span>Try:</span>
-                {EXAMPLE_QUERIES.map((example) => (
+                {suggestions.map((suggestion) => (
                   <button
-                    key={example}
+                    key={suggestion}
                     type="button"
                     onClick={() => {
-                      setQuery(example);
-                      void executeTextSearch(example, minMatchPct, true);
+                      setQuery(suggestion);
+                      void executeTextSearch(suggestion, minMatchPct, true);
                     }}
                     className="rounded-full border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 text-[11px] text-slate-300 hover:border-indigo-500/60 hover:text-white"
                   >
-                    {example}
+                    {suggestion}
                   </button>
                 ))}
               </div>

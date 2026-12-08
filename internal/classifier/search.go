@@ -19,8 +19,42 @@ const (
 	DefaultSearchLimit = 100
 	// DefaultMinSearchScore hides low-relevance cosine similarity noise (< 18%).
 	DefaultMinSearchScore = 0.18
-	maxQueryVectorCache   = 128
+	maxQueryVectorCache   = 256
 )
+
+var defaultFallbackSuggestionTags = []string{"screenshots", "receipts", "outdoor sunset"}
+
+// DefaultSearchSuggestionTags returns a curated 25-tag CLIP/SigLIP search vocabulary
+// evaluated against workspace embeddings when fewer than 3 user folders exist.
+func DefaultSearchSuggestionTags() []string {
+	return []string{
+		"screenshots",
+		"selfies",
+		"documents",
+		"receipts",
+		"food",
+		"pets",
+		"cars",
+		"landscapes",
+		"night photos",
+		"memes",
+		"outdoor sunset",
+		"beach",
+		"mountains",
+		"portraits",
+		"travel",
+		"nature",
+		"city",
+		"architecture",
+		"flowers",
+		"animals",
+		"snow",
+		"artwork",
+		"indoors",
+		"celebrations",
+		"sports",
+	}
+}
 
 // SearchCandidate bundles an embedded workspace media item with its current virtual folder metadata.
 type SearchCandidate struct {
@@ -329,4 +363,202 @@ func FindSimilarWorkspaceMedia(
 		return nil, err
 	}
 	return RankSemanticMatches(targetEmb.Vector, targetEmb.ModelName, candidates, limit, minScore, mediaID), nil
+}
+
+// SuggestSearchQueries builds 3-4 adaptive quick-search suggestion pills for workspaceID:
+//  1. Up to 3 non-system workspace folder names (excluding Review/Duplicates), preferring populated folders.
+//  2. If fewer than 3 folders exist and workspace embeddings exist (with a loaded text embedder),
+//     picks top curated tags that produce real hits (>= DefaultMinSearchScore) against cached embeddings.
+//  3. Falls back to ["screenshots", "receipts", "outdoor sunset"] when no embeddings exist (or sidecar cannot encode tags).
+func SuggestSearchQueries(
+	ctx context.Context,
+	r *repo.Repo,
+	emb ai.Embedder,
+	cache *QueryVectorCache,
+	workspaceID, modelID string,
+) ([]string, error) {
+	folders, err := r.ListFolders(ctx, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("classifier: list suggestion folders: %w", err)
+	}
+	assigns, err := r.ListAssignments(ctx, db.AssignmentFilter{WorkspaceID: workspaceID})
+	if err != nil {
+		return nil, fmt.Errorf("classifier: list suggestion assignments: %w", err)
+	}
+	itemCounts := make(map[string]int, len(folders))
+	for _, a := range assigns {
+		if a.FolderID != nil && *a.FolderID != "" {
+			itemCounts[*a.FolderID]++
+		}
+	}
+
+	var userFolders []db.Folder
+	for _, f := range folders {
+		lower := strings.ToLower(strings.TrimSpace(f.Name))
+		if f.IsSystem || lower == "" || lower == "review" || lower == "duplicates" {
+			continue
+		}
+		userFolders = append(userFolders, f)
+	}
+	sort.Slice(userFolders, func(i, j int) bool {
+		ci, cj := itemCounts[userFolders[i].ID], itemCounts[userFolders[j].ID]
+		if ci != cj {
+			return ci > cj
+		}
+		if userFolders[i].Depth != userFolders[j].Depth {
+			return userFolders[i].Depth < userFolders[j].Depth
+		}
+		if userFolders[i].SortOrder != userFolders[j].SortOrder {
+			return userFolders[i].SortOrder < userFolders[j].SortOrder
+		}
+		return userFolders[i].Name < userFolders[j].Name
+	})
+
+	pills := make([]string, 0, 4)
+	seen := make(map[string]bool, 4)
+	addPill := func(label string) {
+		trimmed := strings.TrimSpace(label)
+		key := strings.ToLower(trimmed)
+		if trimmed == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		pills = append(pills, trimmed)
+	}
+
+	for _, f := range userFolders {
+		addPill(f.Name)
+		if len(pills) >= 3 {
+			return pills, nil
+		}
+	}
+
+	candidates, err := LoadSearchCandidates(ctx, r, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		for _, fb := range defaultFallbackSuggestionTags {
+			if len(pills) >= 3 {
+				break
+			}
+			addPill(fb)
+		}
+		return pills, nil
+	}
+
+	targetModel := strings.TrimSpace(modelID)
+	if targetModel == "" {
+		targetModel = candidates[0].ModelName
+	}
+
+	tags := DefaultSearchSuggestionTags()
+	tagVecs := make(map[string][]float32, len(tags))
+	var missing []string
+	for _, tag := range tags {
+		if v, ok := cache.Get(targetModel, tag); ok && len(v) > 0 {
+			tagVecs[tag] = v
+		} else {
+			missing = append(missing, tag)
+		}
+	}
+
+	if len(missing) > 0 && emb != nil {
+		if vecs, err := emb.EmbedTexts(ctx, missing); err == nil && len(vecs) == len(missing) {
+			for i, tag := range missing {
+				if len(vecs[i]) == 0 {
+					continue
+				}
+				norm := ai.NormalizeL2(vecs[i])
+				tagVecs[tag] = norm
+				cache.Set(targetModel, tag, norm)
+			}
+		}
+	}
+
+	type scoredTag struct {
+		tag       string
+		hits      int
+		bestScore float64
+	}
+	var scored []scoredTag
+	var bestOverall []scoredTag
+	for _, tag := range tags {
+		if seen[strings.ToLower(tag)] {
+			continue
+		}
+		tVec := tagVecs[tag]
+		if len(tVec) == 0 {
+			continue
+		}
+		var hits int
+		var best float64
+		for _, c := range candidates {
+			if len(c.Embedding) != len(tVec) {
+				continue
+			}
+			if targetModel != "" && c.ModelName != "" && c.ModelName != targetModel {
+				continue
+			}
+			sc := ai.CosineSimilarity(tVec, c.Embedding)
+			if math.IsNaN(sc) || math.IsInf(sc, 0) {
+				continue
+			}
+			if sc >= DefaultMinSearchScore {
+				hits++
+			}
+			if sc > best {
+				best = sc
+			}
+		}
+		if hits > 0 {
+			scored = append(scored, scoredTag{tag: tag, hits: hits, bestScore: best})
+		}
+		if best > 0 {
+			bestOverall = append(bestOverall, scoredTag{tag: tag, hits: hits, bestScore: best})
+		}
+	}
+
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].hits != scored[j].hits {
+			return scored[i].hits > scored[j].hits
+		}
+		if scored[i].bestScore != scored[j].bestScore {
+			return scored[i].bestScore > scored[j].bestScore
+		}
+		return scored[i].tag < scored[j].tag
+	})
+
+	for _, st := range scored {
+		if len(pills) >= 4 {
+			break
+		}
+		addPill(st.tag)
+	}
+
+	// If no model was available to score tags yet (no tag vectors encoded), top up cleanly
+	// with fallback tags until a model is loaded; if tags were scored and none hit >=18%,
+	// pick highest-similarity curated tags rather than hardcoded defaults.
+	if len(tagVecs) == 0 {
+		for _, fb := range defaultFallbackSuggestionTags {
+			if len(pills) >= 3 {
+				break
+			}
+			addPill(fb)
+		}
+	} else if len(pills) < 3 && len(scored) == 0 {
+		sort.Slice(bestOverall, func(i, j int) bool {
+			if bestOverall[i].bestScore != bestOverall[j].bestScore {
+				return bestOverall[i].bestScore > bestOverall[j].bestScore
+			}
+			return bestOverall[i].tag < bestOverall[j].tag
+		})
+		for _, st := range bestOverall {
+			if len(pills) >= 3 {
+				break
+			}
+			addPill(st.tag)
+		}
+	}
+	return pills, nil
 }
