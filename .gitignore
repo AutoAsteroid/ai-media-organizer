@@ -1,0 +1,25 @@
+# Binaries & build outputs
+/ai-media-organizer.exe
+/ai-media-organizer
+/build/bin/
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Frontend dependencies & build artifacts
+/frontend/node_modules/
+/frontend/dist/
+
+# Python sidecar virtual environment & caches
+/sidecar/.venv/
+/sidecar/__pycache__/
+**/__pycache__/
+*.pyc
+
+# Local DB / OS files
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
