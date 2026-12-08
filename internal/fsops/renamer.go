@@ -149,7 +149,7 @@ func SanitizeFilenameStem(raw, spaceReplacer string) string {
 
 func isReviewSystemName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	return lower == "review" || lower == "_review" || lower == "duplicates" || lower == "_duplicates"
+	return lower == "review" || lower == "duplicates"
 }
 
 func effectiveItemTime(it db.MediaItem) time.Time {

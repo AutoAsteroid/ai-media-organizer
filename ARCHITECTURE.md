@@ -11,7 +11,7 @@ Local AI Media Organizer is a cross-platform desktop application built with **Go
 
 ### Design Principles
 1. **Safety-First Staging:** Disk files are never moved, copied, or quarantined during scanning or classification. All sorting happens inside a virtual preview tree in SQLite until the user reviews the Dry-Run summary and clicks **Apply**.
-2. **Recoverability by Default:** Non-kept duplicates move to a workspace `_Duplicates/` quarantine folder (not OS-deleted until the user explicitly runs **Purge Quarantine**). All disk mutations are journaled in `operations_log` across multiple undoable batches.
+2. **Recoverability by Default:** Non-kept duplicates move to a workspace `Duplicates/` quarantine folder (not OS-deleted until the user explicitly runs **Purge Quarantine**). All disk mutations are journaled in `operations_log` across multiple undoable batches.
 3. **10k–50k Scale Readiness:**
    - Disk-backed WebP/JPEG thumbnail cache served over Wails `AssetServer` HTTP handler (no base64 IPC blobs).
    - Virtualized React grid rendering (`@tanstack/react-virtual`).
@@ -115,7 +115,7 @@ All sorting evaluates into the virtual `assignments` table without touching disk
 1. **Deterministic Rules Fast-Path (Pre-AI):**
    - Evaluates active `folder_rules` ordered by `priority ASC`.
    - Conditions: `extensions`, `filename_regex`, `min/max width/height`, `aspect_ratio`, `date_after/before`, and optional `date_subfolder_fmt` (e.g. `YYYY/MM` resolved from `exif_taken_at` / file date).
-   - Documents *only* pass through rules; unmatched documents route to `_Review`.
+   - Documents *only* pass through rules; unmatched documents route to `Review`.
 2. **Virtual Hierarchy & Existing Tree Import:**
    - Supports importing an existing destination directory tree (up to `max_depth`, default `4`) into `folders`, optionally seeding `image_centroid` from existing files inside those folders.
 3. **Unified Top-Down Scorer (Mode A & Mode B):**
@@ -125,8 +125,8 @@ All sorting evaluates into the virtual `assignments` table without touching disk
      - If only `image_centroid` exists (**Mode B**): effective `w_img = 1.0`.
    - Threshold checks: `top1_score >= min_confidence` and `(top1_score - top2_score) >= min_margin` (when `>= 2` siblings exist).
    - **Tie / Low-Confidence Behavior:**
-     - **Root level failure:** assign to top-level `_Review` system folder.
-     - **Subfolder level failure:** stop at the **parent folder** (never force a weak child pick or create nested `_Review` folders).
+     - **Root level failure:** assign to top-level `Review` system folder.
+     - **Subfolder level failure:** stop at the **parent folder** (never force a weak child pick or create nested `Review` folders).
    - **Live Centroid Feedback (Mode B):**
      - Manual reassignment/seed drop locks the item (`is_locked = 1`, `is_seed = 1`), recomputes that folder's `image_centroid` from its seed vectors, and re-scores unlocked items in memory in milliseconds.
 
@@ -134,7 +134,7 @@ All sorting evaluates into the virtual `assignments` table without touching disk
 - **Dry-Run Planner:**
   - Resolves every `active` non-existing-destination item's `proposed_rel_path` from its assigned folder path (+ rule date subfolder if configured).
   - Detects filename collisions against both existing destination files and sibling queued items; auto-renames (`IMG_001 (1).jpg`) and flags collisions in the Dry-Run summary.
-  - Also plans `_Duplicates/` quarantine moves for user-marked duplicate items.
+  - Also plans `Duplicates/` quarantine moves for user-marked duplicate items.
 - **Apply Engine (`Move` default or `Copy` toggle):**
   - Creates target directories (`op_type = 'mkdir'`).
   - Executes `move` (`os.Rename`, falling back to `copy + xxhash64 verify + remove` across volumes/drives) or `copy`.
@@ -142,15 +142,15 @@ All sorting evaluates into the virtual `assignments` table without touching disk
 - **Multi-Batch Undo & Quarantine Purge:**
   - Reverts a batch's operations in reverse `seq_no` order.
   - Before reverting each file, checks that `dst_path` still exists, matches `expected_xxhash`, and `src_path` is free; if externally altered/missing/conflicted, **skips safely** and reports detailed `skipped_*` counts in the Undo summary.
-  - **Purge Quarantine:** Permanently removes (or OS-trashes) files inside `_Duplicates/` for a batch/workspace and marks them `purged`.
+  - **Purge Quarantine:** Permanently removes (or OS-trashes) files inside `Duplicates/` for a batch/workspace and marks them `purged`.
 
 ### Module 6: `Wails UI` (`frontend/` + Go bindings)
 - **MVP Milestone Scope:**
   1. **Workspace Setup & Health Bar:** Source/destination pickers, optional "Index existing destination for duplicates" toggle, `ffmpeg` missing warning banner, AI sidecar status badge (`CPU` / `CUDA` / `MPS`), scan & embed progress bars.
-  2. **Duplicates Review Tab:** Exact + perceptual similarity Hamming slider, grouped comparison cards with auto-keep badges (res/size/date/path), bulk select + "Move Non-Keepers to `_Duplicates`" + "Purge Quarantine".
+  2. **Duplicates Review Tab:** Exact + perceptual similarity Hamming slider, grouped comparison cards with auto-keep badges (res/size/date/path), bulk select + "Move Non-Keepers to `Duplicates`" + "Purge Quarantine".
   3. **Split-Pane Virtual Organizer (Mode A + Mode B):**
      - Left pane: Editable nested folder tree (create/rename/delete/merge, import destination tree, attach deterministic rules modal, drop seed examples).
-     - Right pane: Virtualized thumbnail grid (`@tanstack/react-virtual`), filter tabs (`All`, `Rule`, `AI`, `Manual`, `_Review`), live `min_confidence` & `min_margin` sliders, drag-and-drop reassignment.
+     - Right pane: Virtualized thumbnail grid (`@tanstack/react-virtual`), filter tabs (`All`, `Rule`, `AI`, `Manual`, `Review`), live `min_confidence` & `min_margin` sliders, drag-and-drop reassignment.
   4. **Dry-Run & Apply / Undo Drawer:** Collision highlights, Move/Copy toggle, Apply progress, and Multi-Batch Undo history with per-batch status & skipped-file report.
 - **Immediate Next Milestone (Mode C):**
   - "Auto-Discover Categories" flow inside the same split-pane UI: run sidecar clustering, preview/edit/merge suggested folder names (CLIP label match or optional Ollama VLM), then review/apply identically.
@@ -258,7 +258,7 @@ CREATE TABLE IF NOT EXISTS folders (
     description         TEXT NOT NULL DEFAULT '',
     depth               INTEGER NOT NULL DEFAULT 0,
     sort_order          INTEGER NOT NULL DEFAULT 0,
-    is_system           INTEGER NOT NULL DEFAULT 0, -- 1 for top-level '_Review'
+    is_system           INTEGER NOT NULL DEFAULT 0, -- 1 for top-level 'Review'
     text_vector         BLOB,
     text_vector_model   TEXT,
     image_centroid      BLOB,

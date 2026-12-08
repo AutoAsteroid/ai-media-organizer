@@ -154,11 +154,59 @@ export function OrganizerSplitPane({
     };
   }, []);
 
+  const isReviewFolder = (f: FolderDTO) => {
+    return f.is_system && f.name.trim().toLowerCase() === "review";
+  };
+
+  const isDuplicatesFolder = (f: FolderDTO) => {
+    return f.is_system && f.name.trim().toLowerCase() === "duplicates";
+  };
+
+  const handleSelectFolder = (folderID: string) => {
+    setSelectedFolderID(folderID);
+    if (folderID === "all") {
+      if (sourceFilter === "review" || sourceFilter === "duplicate") {
+        setSourceFilter("all");
+      }
+      return;
+    }
+    const clicked = view.folders.find((f) => f.id === folderID);
+    if (!clicked) return;
+    if (isReviewFolder(clicked)) {
+      setSourceFilter("review");
+    } else if (isDuplicatesFolder(clicked)) {
+      setSourceFilter("duplicate");
+    } else if (sourceFilter === "review" || sourceFilter === "duplicate") {
+      setSourceFilter("all");
+    }
+  };
+
+  const handleSelectSourceFilter = (src: "all" | "rule" | "ai" | "manual" | "review" | "duplicate") => {
+    setSourceFilter(src);
+    if (src === "review") {
+      const reviewFolder = view.folders.find(isReviewFolder);
+      setSelectedFolderID(reviewFolder ? reviewFolder.id : "all");
+      return;
+    }
+    if (src === "duplicate") {
+      const dupFolder = view.folders.find(isDuplicatesFolder);
+      setSelectedFolderID(dupFolder ? dupFolder.id : "all");
+      return;
+    }
+    const currentFolder = view.folders.find((f) => f.id === selectedFolderID);
+    if (currentFolder && (isReviewFolder(currentFolder) || isDuplicatesFolder(currentFolder))) {
+      setSelectedFolderID("all");
+    }
+  };
+
   useEffect(() => {
     if (selectedFolderID !== "all" && !view.folders.some((f) => f.id === selectedFolderID)) {
       setSelectedFolderID("all");
+      if (sourceFilter === "review" || sourceFilter === "duplicate") {
+        setSourceFilter("all");
+      }
     }
-  }, [view.folders, selectedFolderID]);
+  }, [view.folders, selectedFolderID, sourceFilter]);
 
   const classifyOpts = (conf = minConfidence, marg = minMargin, imgWeight = wImg): ClassifyRequest => ({
     w_img: imgWeight,
@@ -753,7 +801,7 @@ export function OrganizerSplitPane({
 
         <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
           <button
-            onClick={() => setSelectedFolderID("all")}
+            onClick={() => handleSelectFolder("all")}
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
               selectedFolderID === "all" ? "bg-indigo-600/20 text-indigo-200" : "text-slate-300 hover:bg-slate-800/70"
             }`}
@@ -795,7 +843,7 @@ export function OrganizerSplitPane({
                 }`}
               >
                 <button
-                  onClick={() => setSelectedFolderID(f.id)}
+                  onClick={() => handleSelectFolder(f.id)}
                   onDoubleClick={() => {
                     if (!f.is_system) openRenameFolderDialog(f);
                   }}
@@ -875,7 +923,7 @@ export function OrganizerSplitPane({
               .map((src) => (
                 <button
                   key={src}
-                  onClick={() => setSourceFilter(src)}
+                  onClick={() => handleSelectSourceFilter(src)}
                   className={`rounded-lg px-2.5 py-1 text-xs font-medium capitalize ${
                     sourceFilter === src ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                   }`}
