@@ -291,3 +291,104 @@ func TestDefaultCopyAndDestToDestAlwaysMove(t *testing.T) {
 		t.Fatal("expected dest-to-dest Inbox/internal.jpg restored on Undo")
 	}
 }
+
+func TestPlanApplyReplanSkipsAutoRenamedCopies(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	srcA := filepath.Join(root, "srcA")
+	srcB := filepath.Join(root, "srcB")
+	srcC := filepath.Join(root, "srcC")
+	dst := filepath.Join(root, "dst")
+	for _, d := range []string{srcA, srcB, srcC, dst} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pA := filepath.Join(srcA, "022.jpg")
+	pB := filepath.Join(srcB, "022.jpg")
+	pBXMP := filepath.Join(srcB, "022.xmp")
+	pC := filepath.Join(srcC, "022.jpg")
+	for p, body := range map[string]string{
+		pA:    "first-022",
+		pB:    "second-022-different",
+		pBXMP: "<x:xmpmeta/>",
+		pC:    "third-022-brand-new",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hA, _ := scanner.ComputeXXHash64(pA)
+	hB, _ := scanner.ComputeXXHash64(pB)
+	hC, _ := scanner.ComputeXXHash64(pC)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("CollisionReplan", []string{srcA, srcB, srcC}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "mA", WorkspaceID: ws.ID, SourcePath: pA, Filename: "022.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: int64(len("first-022")), XXHash64: hA, FileModifiedAt: now},
+		{ID: "mB", WorkspaceID: ws.ID, SourcePath: pB, Filename: "022.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: int64(len("second-022-different")), XXHash64: hB, FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "mA", WorkspaceID: ws.ID, FolderID: &other.ID, Source: db.SourceAI, ProposedRelPath: "Other/022.jpg"},
+		{MediaID: "mB", WorkspaceID: ws.ID, FolderID: &other.ID, Source: db.SourceAI, ProposedRelPath: "Other/022.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	plan1, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil {
+		t.Fatalf("PlanApply initial: %v", err)
+	}
+	if plan1.TotalFiles != 2 || len(plan1.Collisions) != 1 {
+		t.Fatalf("expected 2 initial ops & 1 collision entry, got files=%d col=%d", plan1.TotalFiles, len(plan1.Collisions))
+	}
+	if res1, err := fsops.ExecuteApply(ctx, r, plan1, nil); err != nil || res1.Failed != 0 || res1.Succeeded != 3 {
+		t.Fatalf("ExecuteApply initial: %+v err=%v", res1, err)
+	}
+
+	// Re-plan immediately: both 022.jpg and auto-renamed 022 (1).jpg + 022 (1).xmp must be recognized as synced.
+	replan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil {
+		t.Fatalf("PlanApply after collision copy: %v", err)
+	}
+	if replan.TotalFiles != 0 || len(replan.Collisions) != 0 || replan.AlreadySyncedCount != 2 {
+		t.Fatalf("expected TotalFiles=0 Collisions=0 AlreadySyncedCount=2, got %+v", replan)
+	}
+
+	// Adding a third distinct 022.jpg still collides cleanly into 022 (2).jpg without duplicating mA or mB.
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "mC", WorkspaceID: ws.ID, SourcePath: pC, Filename: "022.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: int64(len("third-022-brand-new")), XXHash64: hC, FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "mC", WorkspaceID: ws.ID, FolderID: &other.ID, Source: db.SourceAI, ProposedRelPath: "Other/022.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	plan3, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil {
+		t.Fatalf("PlanApply with 3rd file: %v", err)
+	}
+	if plan3.TotalFiles != 1 || plan3.AlreadySyncedCount != 2 || len(plan3.Operations) != 1 || filepath.Base(plan3.Operations[0].DstPath) != "022 (2).jpg" {
+		t.Fatalf("expected only 022 (2).jpg planned with 2 already synced, got %+v", plan3)
+	}
+}

@@ -482,22 +482,53 @@ func isAlreadySyncedCopyTarget(
 	if it.XXHash64 == "" {
 		return false, nil
 	}
-	rawKey := canonicalPathKey(rawDst)
-	if _, inPlan := reserved[rawKey]; inPlan {
-		return false, nil
+	dir := filepath.Dir(rawDst)
+	base := filepath.Base(rawDst)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	companions := FindCompanions(it.SourcePath, compExts)
+
+	// Walk both the primary destination name and any prior auto-renamed "(1)", "(2)"
+	// slots on disk so re-planning after a Copy batch recognizes files that collided
+	// on their first Apply instead of creating another "(2)" copy.
+	for idx := 0; ; idx++ {
+		cand := rawDst
+		if idx > 0 {
+			cand = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
+		}
+		candKey := canonicalPathKey(cand)
+		_, inPlan := reserved[candKey]
+		dstInfo, err := os.Stat(cand)
+		if err != nil {
+			if os.IsNotExist(err) && !inPlan {
+				return false, nil
+			}
+			continue
+		}
+		if inPlan || dstInfo.IsDir() || dstInfo.Size() != it.SizeBytes {
+			continue
+		}
+		if matched, keys := matchesSyncedCopyCandidate(it, cand, candKey, companions, reserved); matched {
+			return true, keys
+		}
 	}
-	dstInfo, err := os.Stat(rawDst)
-	if err != nil || dstInfo.IsDir() || dstInfo.Size() != it.SizeBytes {
-		return false, nil
-	}
-	dstHash, err := scanner.ComputeXXHash64(rawDst)
+}
+
+func matchesSyncedCopyCandidate(
+	it db.MediaItem,
+	cand string,
+	candKey string,
+	companions []CompanionFile,
+	reserved map[string]struct{},
+) (bool, []string) {
+	dstHash, err := scanner.ComputeXXHash64(cand)
 	if err != nil || dstHash != it.XXHash64 {
 		return false, nil
 	}
 
-	keysToReserve := []string{rawKey}
-	for _, comp := range FindCompanions(it.SourcePath, compExts) {
-		rawCompDst := companionDstPath(rawDst, comp)
+	keysToReserve := []string{candKey}
+	for _, comp := range companions {
+		rawCompDst := companionDstPath(cand, comp)
 		compKey := canonicalPathKey(rawCompDst)
 		if _, inPlan := reserved[compKey]; inPlan {
 			return false, nil
