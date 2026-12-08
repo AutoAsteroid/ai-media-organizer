@@ -130,13 +130,13 @@ export function ModelConsentModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <div>
             <h2 className="text-lg font-semibold text-white">Local AI Sidecar &amp; Public Models</h2>
-            <p className="text-xs text-slate-400">
-              No model weights are bundled in the app binary. Models are downloaded to your local cache only with your consent.
+            <p className="text-slate-300 text-xs">
+              Load a cached AI model or consent to download a public model to your local cache before running AI sorting or discovery.
             </p>
           </div>
           <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white">

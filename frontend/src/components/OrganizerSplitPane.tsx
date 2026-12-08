@@ -170,6 +170,10 @@ export function OrganizerSplitPane({
     const seq = ++reclassifySeqRef.current;
     const run = async () => {
       reclassifyTimerRef.current = null;
+      if (!view.items.some((it) => it.has_embedding)) {
+        const ready = await onEnsureEmbeddings();
+        if (!ready) return;
+      }
       const updated = await backend().ClassifyWorkspace(view.workspace.id, classifyOpts(conf, marg, imgWeight));
       if (seq === reclassifySeqRef.current) {
         onViewChange(updated);
@@ -231,6 +235,10 @@ export function OrganizerSplitPane({
   const seedOnDrop = activeMethod === "examples";
 
   const handleAssignToFolder = async (mediaID: string, folderID: string) => {
+    if (seedOnDrop) {
+      const ready = await onEnsureEmbeddings();
+      if (!ready) return;
+    }
     const updated = await backend().AssignManual(view.workspace.id, mediaID, folderID, seedOnDrop, classifyOpts());
     onViewChange(updated);
   };
@@ -373,6 +381,8 @@ export function OrganizerSplitPane({
 
   const handleAssignSelectedAsExamples = async () => {
     if (selectedExampleIDs.length === 0 || !effectiveExampleTarget) return;
+    const ready = await onEnsureEmbeddings();
+    if (!ready) return;
     setExampleBusy(true);
     try {
       let latestView: WorkspaceViewDTO | null = null;
@@ -1083,6 +1093,7 @@ export function OrganizerSplitPane({
         workspaceID={view.workspace.id}
         initialRequest={discoverReqSnapshot}
         initialPreview={discoverPreview}
+        onEnsureEmbeddings={onEnsureEmbeddings}
         onClose={() => setShowAutoDiscover(false)}
         onApplied={(next) => onViewChange(next)}
       />

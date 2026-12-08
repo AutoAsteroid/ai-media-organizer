@@ -117,6 +117,25 @@ def test_hdbscan_uses_min_cluster_size_not_kmeans_n_clusters() -> None:
     assert len(non_noise) == 3, f"expected 3 HDBSCAN clusters instead of decoy kmeans n_clusters=2, got {res['labels']}"
 
 
+def test_hdbscan_high_dim_respects_min_cluster_size() -> None:
+    import numpy as np
+
+    routes = _route_map(StubBackend())
+    rng = np.random.default_rng(11)
+    centers = rng.normal(size=(5, 512))
+    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
+    xs = np.vstack([c + 0.14 * rng.normal(size=(sz, 512)) for c, sz in zip(centers, [40, 30, 20, 15, 6])])
+    xs /= np.linalg.norm(xs, axis=1, keepdims=True)
+
+    res = routes["/cluster"](
+        ClusterRequest(vectors=xs.tolist(), method="hdbscan", n_clusters=2, min_cluster_size=12),
+    )
+    non_noise = {lbl for lbl in res["labels"] if lbl >= 0}
+    assert len(non_noise) >= 4, f"expected >=4 clusters on 512d CLIP-like vectors with min_cluster_size=12, got {res['labels']}"
+    for cid in non_noise:
+        assert len(res["centroids"][str(cid)]) == 512
+
+
 def test_vlm_label_cleaning_and_multimodal_images(tmp_path: Path | None = None) -> None:
     assert _clean_vlm_label("<think>reasoning</think>\nFolder Name: **Japan Cherry Blossoms**") == "Japan Cherry Blossoms"
     assert _clean_vlm_label("Photos") == ""
@@ -163,5 +182,6 @@ def test_vlm_label_cleaning_and_multimodal_images(tmp_path: Path | None = None) 
 if __name__ == "__main__":
     test_health_and_consent_gated_download()
     test_hdbscan_uses_min_cluster_size_not_kmeans_n_clusters()
+    test_hdbscan_high_dim_respects_min_cluster_size()
     test_vlm_label_cleaning_and_multimodal_images()
-    print("ALL 3 SIDECAR TESTS PASSED")
+    print("ALL 4 SIDECAR TESTS PASSED")

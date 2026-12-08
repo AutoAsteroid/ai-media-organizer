@@ -182,8 +182,9 @@ export default function App() {
     setHealth(h);
     const modelSpec = h.catalog.find((m) => m.id === modelID);
 
-    // Gate uncached model downloads behind explicit user consent modal.
-    if (!h.sidecar_available || (modelSpec && !modelSpec.cached && !modelSpec.loaded)) {
+    // Require an active AI model loaded in memory before any AI work runs;
+    // prompts the user to load from cache or consent to download if not loaded.
+    if (!h.sidecar_available || !h.sidecar_status.loaded_model || !modelSpec || !modelSpec.loaded) {
       setShowModelModal(true);
       return false;
     }

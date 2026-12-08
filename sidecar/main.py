@@ -664,18 +664,41 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
                 labels = np.zeros(len(x), dtype=int)
             else:
                 min_size = min(len(x), max(2, req.min_cluster_size))
+                # High-dimensional CLIP/SigLIP vectors (512-768d) suffer from distance
+                # concentration under Euclidean HDBSCAN, collapsing into 1-2 giant clusters.
+                x_cluster = x
+                if x.shape[1] > 24 and len(x) > 10:
+                    from sklearn.decomposition import PCA  # type: ignore
+
+                    n_comp = min(24, len(x) - 1, x.shape[1])
+                    if n_comp >= 2:
+                        x_proj = PCA(n_components=n_comp, random_state=42).fit_transform(x)
+                        proj_norms = np.linalg.norm(x_proj, axis=1, keepdims=True)
+                        x_cluster = x_proj / np.clip(proj_norms, 1e-12, None)
+
+                min_samples = min(min_size, max(2, min(3, min_size // 3)))
                 try:
                     from sklearn.cluster import HDBSCAN  # type: ignore
 
-                    kwargs: Dict[str, Any] = {"min_cluster_size": min_size, "metric": "euclidean"}
+                    kwargs: Dict[str, Any] = {
+                        "min_cluster_size": min_size,
+                        "min_samples": min_samples,
+                        "cluster_selection_method": "leaf",
+                        "metric": "euclidean",
+                    }
                     if "copy" in inspect.signature(HDBSCAN.__init__).parameters:
                         kwargs["copy"] = True
-                    labels = HDBSCAN(**kwargs).fit_predict(x)
+                    labels = HDBSCAN(**kwargs).fit_predict(x_cluster)
                 except ImportError:
                     try:
                         import hdbscan  # type: ignore
 
-                        labels = hdbscan.HDBSCAN(min_cluster_size=min_size, metric="euclidean").fit_predict(x)
+                        labels = hdbscan.HDBSCAN(
+                            min_cluster_size=min_size,
+                            min_samples=min_samples,
+                            cluster_selection_method="leaf",
+                            metric="euclidean",
+                        ).fit_predict(x_cluster)
                     except ImportError:
                         k = max(1, min(req.n_clusters, len(x)))
                         labels = KMeans(n_clusters=k, n_init="auto", random_state=42).fit_predict(x)

@@ -15,6 +15,7 @@ interface Props {
   workspaceID: string;
   initialRequest?: AutoDiscoverRequest | null;
   initialPreview?: AutoDiscoverPreviewDTO | null;
+  onEnsureEmbeddings?: () => Promise<boolean>;
   onClose: () => void;
   onApplied: (next: WorkspaceViewDTO) => void;
 }
@@ -24,6 +25,7 @@ export function AutoDiscoverModal({
   workspaceID,
   initialRequest,
   initialPreview,
+  onEnsureEmbeddings,
   onClose,
   onApplied,
 }: Props) {
@@ -86,6 +88,10 @@ export function AutoDiscoverModal({
 
   const runClustering = async () => {
     setError("");
+    if (onEnsureEmbeddings) {
+      const ready = await onEnsureEmbeddings();
+      if (!ready) return;
+    }
     setBusy(true);
     setDiscoverProg({
       phase: "probing",
