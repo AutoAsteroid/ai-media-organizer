@@ -278,3 +278,43 @@ export interface UndoSummary {
   failed_ops: number;
   items?: UndoItemReport[];
 }
+
+export interface LabelSuggestion {
+  label: string;
+  score: number;
+  source: "clip_vocab" | "vlm";
+}
+
+export interface AutoDiscoverRequest {
+  method: "kmeans" | "hdbscan";
+  n_clusters: number;
+  min_cluster_size: number;
+  only_unassigned: boolean;
+  vlm_enabled: boolean;
+  vlm_endpoint: string;
+  vlm_model: string;
+}
+
+export interface ClusterDraftDTO {
+  cluster_id: string;
+  suggested_name: string;
+  candidates: LabelSuggestion[];
+  item_count: number;
+  sample_media_ids: string[];
+  sample_thumb_urls: string[];
+  media_ids: string[];
+  centroid: number[];
+}
+
+export interface AutoDiscoverPreviewDTO {
+  total_embedded: number;
+  noise_media_ids: string[];
+  clusters: ClusterDraftDTO[];
+}
+
+export interface ApplyAutoDiscoverRequest {
+  workspace_id: string;
+  clusters: ClusterDraftDTO[];
+  noise_media_ids: string[];
+  replace_existing: boolean;
+}

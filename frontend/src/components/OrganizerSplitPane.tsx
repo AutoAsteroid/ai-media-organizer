@@ -12,9 +12,11 @@ import {
   Sparkles,
   Trash2,
   Video,
+  Wand2,
   X,
 } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
+import { AutoDiscoverModal } from "./AutoDiscoverModal";
 import type {
   ClassifyRequest,
   FolderDTO,
@@ -50,6 +52,7 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
   const [ruleDateFmt, setRuleDateFmt] = useState("YYYY/MM");
   const [draggedMediaID, setDraggedMediaID] = useState<string | null>(null);
   const [dropTargetID, setDropTargetID] = useState<string | null>(null);
+  const [showAutoDiscover, setShowAutoDiscover] = useState(false);
 
   useEffect(() => {
     setMinConfidence(view.workspace.min_confidence);
@@ -202,6 +205,13 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
         <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2.5">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Category Tree</span>
           <div className="flex items-center gap-1">
+            <button
+              onClick={() => setShowAutoDiscover(true)}
+              title="Mode C: Auto-discover categories from vectors"
+              className="flex items-center gap-1 rounded bg-purple-600/80 px-2 py-1 text-[11px] font-medium text-white hover:bg-purple-500"
+            >
+              <Wand2 className="h-3.5 w-3.5" /> Auto
+            </button>
             <button
               onClick={handleImportTree}
               title="Import existing destination folders"
@@ -538,6 +548,13 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
           </div>
         </div>
       )}
+
+      <AutoDiscoverModal
+        open={showAutoDiscover}
+        workspaceID={view.workspace.id}
+        onClose={() => setShowAutoDiscover(false)}
+        onApplied={(next) => onViewChange(next)}
+      />
     </div>
   );
 }

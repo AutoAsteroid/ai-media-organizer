@@ -1,5 +1,8 @@
 import type {
+  ApplyAutoDiscoverRequest,
   ApplyBatch,
+  AutoDiscoverPreviewDTO,
+  AutoDiscoverRequest,
   BatchResult,
   ClassifyRequest,
   CreateWorkspaceRequest,
@@ -50,6 +53,8 @@ interface WailsServiceBinding {
   ExecuteApply(workspaceID: string, mode: string, skipReview: boolean): Promise<BatchResult>;
   ListBatches(workspaceID: string): Promise<ApplyBatch[]>;
   UndoBatch(workspaceID: string, batchID: string): Promise<UndoSummary>;
+  DiscoverCategories(workspaceID: string, req: AutoDiscoverRequest): Promise<AutoDiscoverPreviewDTO>;
+  ApplyDiscoveredCategories(req: ApplyAutoDiscoverRequest): Promise<WorkspaceViewDTO>;
 }
 
 declare global {
