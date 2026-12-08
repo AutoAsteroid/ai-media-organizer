@@ -7,7 +7,9 @@ interface Props {
   open: boolean;
   health: SystemHealth | null;
   selectedModelId: string;
+  autoResumePending?: boolean;
   onSelectModel: (modelID: string) => void;
+  onModelLoaded?: (modelID: string) => void;
   onModelReady: () => Promise<void> | void;
   onClose: () => void;
 }
@@ -16,7 +18,9 @@ export function ModelConsentModal({
   open,
   health,
   selectedModelId,
+  autoResumePending = false,
   onSelectModel,
+  onModelLoaded,
   onModelReady,
   onClose,
 }: Props) {
@@ -77,6 +81,7 @@ export function ModelConsentModal({
   const handleLoadOrDownload = async (allowDownload: boolean) => {
     if (!selected || downloading) return;
     if (selected.loaded && !allowDownload) {
+      onModelLoaded?.(selected.id);
       onClose();
       return;
     }
@@ -97,6 +102,7 @@ export function ModelConsentModal({
     try {
       await backend().EnsureModel(selected.id, allowDownload);
       setDownloading(false);
+      onModelLoaded?.(selected.id);
       await onModelReady();
       autoCloseTimerRef.current = window.setTimeout(() => {
         onClose();
@@ -138,6 +144,11 @@ export function ModelConsentModal({
             <p className="text-slate-300 text-xs">
               Load a cached AI model or consent to download a public model to your local cache before running AI sorting or discovery.
             </p>
+            {autoResumePending && (
+              <p className="mt-1 text-xs font-medium text-indigo-300">
+                Your selected AI task will resume automatically as soon as the model is ready.
+              </p>
+            )}
           </div>
           <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
             <X className="h-5 w-5" />
@@ -305,7 +316,10 @@ export function ModelConsentModal({
             </button>
           ) : selected?.loaded && !downloading ? (
             <button
-              onClick={onClose}
+              onClick={() => {
+                onModelLoaded?.(selected.id);
+                onClose();
+              }}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
             >
               <CheckCircle2 className="h-4 w-4" />

@@ -45,6 +45,7 @@ export default function App() {
   const [showNewWS, setShowNewWS] = useState(false);
   const [editingWS, setEditingWS] = useState<WorkspaceDTO | null>(null);
   const [showModelModal, setShowModelModal] = useState(false);
+  const [modelPromptPendingTask, setModelPromptPendingTask] = useState(false);
   const [applyModalTab, setApplyModalTab] = useState<"apply" | "history" | null>(null);
 
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
@@ -54,6 +55,10 @@ export default function App() {
   const [statusMsg, setStatusMsg] = useState("");
   const [lastSavedBatch, setLastSavedBatch] = useState<ApplyBatch | null>(null);
   const [selectedModelID, setSelectedModelID] = useState("ViT-B-32");
+  const selectedModelIDRef = useRef("ViT-B-32");
+  selectedModelIDRef.current = selectedModelID;
+  const pendingModelWaiterRef = useRef<((loaded: boolean) => void) | null>(null);
+  const didLoadModelInModalRef = useRef(false);
   const [renamingActive, setRenamingActive] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const wsEpochRef = useRef(0);
@@ -174,19 +179,49 @@ export default function App() {
     await runScanForWorkspace(activeWS.id);
   };
 
+  const handleModelLoadedInModal = useCallback(() => {
+    didLoadModelInModalRef.current = true;
+  }, []);
+
+  const handleCloseModelModal = useCallback(() => {
+    setShowModelModal(false);
+    setModelPromptPendingTask(false);
+    const resolve = pendingModelWaiterRef.current;
+    pendingModelWaiterRef.current = null;
+    const didLoad = didLoadModelInModalRef.current;
+    didLoadModelInModalRef.current = false;
+    if (resolve) {
+      resolve(didLoad);
+    }
+  }, []);
+
   const ensureEmbeddingsReady = async (): Promise<boolean> => {
     if (!activeWS) return false;
     setStatusMsg("");
-    const modelID = selectedModelID || activeWS.ai_model || "ViT-B-32";
-    const h = await backend().GetSystemHealth();
+    let modelID = selectedModelIDRef.current || activeWS.ai_model || "ViT-B-32";
+    let h = await backend().GetSystemHealth();
     setHealth(h);
     const modelSpec = h.catalog.find((m) => m.id === modelID);
 
     // Require an active AI model loaded in memory before any AI work runs;
-    // prompts the user to load from cache or consent to download if not loaded.
+    // prompts the user to load from cache or consent to download and resumes once ready.
     if (!h.sidecar_available || !h.sidecar_status.loaded_model || !modelSpec || !modelSpec.loaded) {
-      setShowModelModal(true);
-      return false;
+      if (pendingModelWaiterRef.current) {
+        pendingModelWaiterRef.current(false);
+        pendingModelWaiterRef.current = null;
+      }
+      didLoadModelInModalRef.current = false;
+      setModelPromptPendingTask(true);
+      const ready = await new Promise<boolean>((resolve) => {
+        pendingModelWaiterRef.current = resolve;
+        setShowModelModal(true);
+      });
+      if (!ready) {
+        return false;
+      }
+      h = await backend().GetSystemHealth();
+      setHealth(h);
+      modelID = h.sidecar_status.loaded_model || selectedModelIDRef.current || modelID;
     }
 
     setAiBusy(true);
@@ -256,7 +291,9 @@ export default function App() {
       pendingAutoScanIDRef.current = ws.id;
     }
     setActiveWS(ws);
-    setSelectedModelID(ws.ai_model || "ViT-B-32");
+    const wsModel = ws.ai_model || "ViT-B-32";
+    selectedModelIDRef.current = wsModel;
+    setSelectedModelID(wsModel);
   };
 
   const handleGoHome = () => {
@@ -403,14 +440,16 @@ export default function App() {
           <button
             onClick={() => setShowModelModal(true)}
             className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-              health?.sidecar_available
+              health?.sidecar_available && health.sidecar_status.loaded_model
                 ? "border-emerald-700/60 bg-emerald-950/30 text-emerald-300"
                 : "border-amber-700/60 bg-amber-950/30 text-amber-300"
             }`}
           >
             <Cpu className="h-3.5 w-3.5" />
             {health?.sidecar_available
-              ? `AI: ${health.sidecar_status.loaded_model || selectedModelID} (${health.sidecar_status.device.toUpperCase()})`
+              ? health.sidecar_status.loaded_model
+                ? `AI: ${health.sidecar_status.loaded_model} (${health.sidecar_status.device.toUpperCase()})`
+                : `AI: ${selectedModelID} (Not Loaded)`
               : "Setup AI Model"}
           </button>
 
@@ -601,9 +640,14 @@ export default function App() {
         open={showModelModal}
         health={health}
         selectedModelId={selectedModelID}
-        onSelectModel={setSelectedModelID}
+        autoResumePending={modelPromptPendingTask}
+        onSelectModel={(id) => {
+          selectedModelIDRef.current = id;
+          setSelectedModelID(id);
+        }}
+        onModelLoaded={handleModelLoadedInModal}
         onModelReady={refreshHealth}
-        onClose={() => setShowModelModal(false)}
+        onClose={handleCloseModelModal}
       />
 
       {activeWS && (
