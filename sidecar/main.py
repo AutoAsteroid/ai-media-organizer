@@ -93,6 +93,49 @@ def get_cache_dir() -> str:
     return os.environ.get("HF_HOME") or os.environ.get("TORCH_HOME") or str(Path.home() / ".cache" / "huggingface")
 
 
+def _get_watch_dirs() -> List[Path]:
+    """Returns deduplicated non-overlapping cache roots where OpenCLIP/HuggingFace/PyTorch store downloads."""
+    raw: List[str] = []
+    for env_key in ("HF_HOME", "HF_HUB_CACHE", "TORCH_HOME"):
+        v = os.environ.get(env_key)
+        if v:
+            raw.append(v)
+    try:
+        from huggingface_hub import constants as hf_const  # type: ignore
+
+        if getattr(hf_const, "HF_HUB_CACHE", None):
+            raw.append(str(hf_const.HF_HUB_CACHE))
+        if getattr(hf_const, "HF_HOME", None):
+            raw.append(str(hf_const.HF_HOME))
+    except Exception:
+        pass
+    try:
+        import torch  # type: ignore
+
+        raw.append(str(torch.hub.get_dir()))
+    except Exception:
+        pass
+    raw.append(str(Path.home() / ".cache" / "huggingface"))
+    raw.append(str(Path.home() / ".cache" / "clip"))
+
+    resolved: List[Path] = []
+    for item in raw:
+        try:
+            p = Path(item).expanduser().resolve()
+        except Exception:
+            p = Path(item).expanduser()
+        if p not in resolved:
+            resolved.append(p)
+
+    # Drop subdirectories already covered by a parent watch root so bytes are never double-counted.
+    top_roots: List[Path] = []
+    for p in resolved:
+        if any(p != other and other in p.parents for other in resolved):
+            continue
+        top_roots.append(p)
+    return top_roots
+
+
 def detect_device() -> Tuple[str, str]:
     """Selects cuda -> mps -> cpu, running a CUDA kernel check so unsupported
     GPU architectures (e.g. Blackwell sm_120 on older CUDA wheels) fall back cleanly."""
@@ -127,8 +170,9 @@ def is_model_cached(spec: ModelSpec) -> bool:
             from huggingface_hub import try_to_load_from_cache  # type: ignore
 
             repo_id = hf_hub.rstrip("/")
+            hub_cache = os.environ.get("HF_HUB_CACHE") or None
             for fname in ("open_clip_pytorch_model.bin", "open_clip_model.safetensors", "pytorch_model.bin"):
-                hit = try_to_load_from_cache(repo_id=repo_id, filename=fname, cache_dir=os.environ.get("HF_HOME"))
+                hit = try_to_load_from_cache(repo_id=repo_id, filename=fname, cache_dir=hub_cache)
                 if isinstance(hit, str) and Path(hit).exists():
                     return True
             return False
@@ -177,9 +221,17 @@ class ModelBackend:
         progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         with self.lock:
+            expected_bytes = max(spec.approx_size_mb * 1024 * 1024, 1)
             if self.loaded_model_id == spec.id and self.model is not None:
                 if progress_cb:
-                    progress_cb({"phase": "ready", "model_id": spec.id, "percent": 100.0, "message": "Model already loaded"})
+                    progress_cb({
+                        "phase": "ready",
+                        "model_id": spec.id,
+                        "downloaded_bytes": expected_bytes,
+                        "total_bytes": expected_bytes,
+                        "percent": 100.0,
+                        "message": f"{spec.display_name} ready on {self.device.upper()}",
+                    })
                 return {"model_id": spec.id, "dim": self.dim, "device": self.device, "cached": True}
 
             cached = is_model_cached(spec)
@@ -201,25 +253,38 @@ class ModelBackend:
                     "phase": phase,
                     "model_id": spec.id,
                     "downloaded_bytes": 0,
-                    "total_bytes": spec.approx_size_mb * 1024 * 1024,
-                    "percent": 10.0 if cached else 0.0,
+                    "total_bytes": expected_bytes,
+                    "percent": 10.0 if cached else 2.0,
+                    "speed_mbps": 0.0,
                     "message": msg,
                 })
 
             import open_clip  # type: ignore
             import torch  # type: ignore
 
-            # Monitor cache directory size growth in background while downloading weights
-            # so the UI progress bar advances smoothly during HuggingFace/torch fetches.
+            # Monitor cache directories growth in background while downloading weights
+            # so the UI progress bar advances smoothly with live MB/s during fetches.
             stop_monitor = threading.Event()
-            cache_dir = Path(get_cache_dir())
-            start_bytes = _dir_size_bytes(cache_dir)
-            expected_bytes = max(spec.approx_size_mb * 1024 * 1024, 1)
+            watch_dirs = _get_watch_dirs()
+            start_bytes = _dirs_size_bytes(watch_dirs)
+            last_bytes = 0
+            last_time = time.monotonic()
 
             def _monitor() -> None:
+                nonlocal last_bytes, last_time
+                smooth_speed = 0.0
                 while not stop_monitor.is_set() and not cached:
-                    current_bytes = max(0, _dir_size_bytes(cache_dir) - start_bytes)
-                    pct = min(92.0, (current_bytes / expected_bytes) * 100.0)
+                    now = time.monotonic()
+                    current_bytes = max(0, _dirs_size_bytes(watch_dirs) - start_bytes)
+                    dt = now - last_time
+                    if dt >= 0.2:
+                        inst_mbps = max(0.0, (current_bytes - last_bytes) / (1024.0 * 1024.0) / dt)
+                        smooth_speed = inst_mbps if smooth_speed <= 0.0 else (0.5 * inst_mbps + 0.5 * smooth_speed)
+                        last_bytes = current_bytes
+                        last_time = now
+                    pct = min(94.0, max(2.0, (current_bytes / expected_bytes) * 100.0))
+                    dl_mb = current_bytes / (1024.0 * 1024.0)
+                    tot_mb = expected_bytes / (1024.0 * 1024.0)
                     if progress_cb:
                         progress_cb({
                             "phase": "downloading",
@@ -227,9 +292,10 @@ class ModelBackend:
                             "downloaded_bytes": current_bytes,
                             "total_bytes": expected_bytes,
                             "percent": round(pct, 1),
-                            "message": f"Downloading {spec.id}...",
+                            "speed_mbps": round(smooth_speed, 2),
+                            "message": f"Downloading {spec.display_name} ({dl_mb:.1f} / {tot_mb:.0f} MB)...",
                         })
-                    stop_monitor.wait(0.4)
+                    stop_monitor.wait(0.25)
 
             mon_thread = threading.Thread(target=_monitor, daemon=True)
             if progress_cb and not cached:
@@ -359,6 +425,10 @@ def _dir_size_bytes(path: Path) -> int:
             except OSError:
                 pass
     return total
+
+
+def _dirs_size_bytes(paths: List[Path]) -> int:
+    return sum(_dir_size_bytes(p) for p in paths)
 
 
 # --- Request/Response Pydantic Schemas ---
@@ -512,14 +582,16 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
                 with cond:
                     while idx >= len(events) and not done["flag"]:
                         cond.wait(timeout=0.5)
-                    while idx < len(events):
-                        line = json.dumps(events[idx]) + "\n"
-                        idx += 1
-                        yield line
-                    if done["flag"]:
-                        if done["error"] is not None:
-                            yield json.dumps({"phase": "error", "model_id": spec.id, "message": str(done["error"])}) + "\n"
-                        break
+                    batch = events[idx:]
+                    idx = len(events)
+                    is_done = bool(done["flag"])
+                    err_val = done["error"]
+                for ev in batch:
+                    yield json.dumps(ev) + "\n"
+                if is_done:
+                    if err_val is not None:
+                        yield json.dumps({"phase": "error", "model_id": spec.id, "message": str(err_val)}) + "\n"
+                    break
 
         return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 

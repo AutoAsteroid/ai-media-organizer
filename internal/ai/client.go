@@ -147,7 +147,10 @@ func (c *HTTPClient) EnsureModel(
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client.Do(req)
+	streamClient := &http.Client{
+		Transport: c.client.Transport,
+	}
+	resp, err := streamClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("ai: download request failed: %w", err)
 	}
