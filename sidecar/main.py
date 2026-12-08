@@ -1,0 +1,554 @@
+"""Local AI Media Organizer FastAPI Sidecar.
+
+Provides joint image/text embeddings (OpenCLIP / SigLIP), consent-gated model
+downloads with streaming progress, Mode C clustering, and optional Ollama VLM
+cluster labeling. Auto-selects CUDA -> MPS -> CPU compute devices.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    id: str
+    display_name: str
+    arch: str
+    pretrained: str
+    approx_size_mb: int
+    description: str
+    recommended: bool = False
+
+
+# Curated public multimodal models (all share an image+text cosine space).
+# Weights are NEVER bundled; they are fetched only when allow_download=True.
+CATALOG_MODELS: List[ModelSpec] = [
+    ModelSpec(
+        id="ViT-B-32",
+        display_name="CLIP ViT-B/32 (Fast & Light)",
+        arch="ViT-B-32",
+        pretrained="laion2b_s34b_b79k",
+        approx_size_mb=350,
+        description="Fastest startup and low memory usage; great default for 10k-50k libraries.",
+        recommended=True,
+    ),
+    ModelSpec(
+        id="ViT-B-16",
+        display_name="CLIP ViT-B/16 (Balanced)",
+        arch="ViT-B-16",
+        pretrained="laion2b_s34b_b88k",
+        approx_size_mb=590,
+        description="Higher spatial detail than ViT-B/32 at moderate compute cost.",
+    ),
+    ModelSpec(
+        id="ViT-B-16-SigLIP",
+        display_name="SigLIP ViT-B/16 (High Zero-Shot Accuracy)",
+        arch="ViT-B-16-SigLIP",
+        pretrained="webli",
+        approx_size_mb=820,
+        description="Strong zero-shot text-to-image category matching for Mode A.",
+    ),
+    ModelSpec(
+        id="ViT-L-14",
+        display_name="CLIP ViT-L/14 (Best Quality, Heavy)",
+        arch="ViT-L-14",
+        pretrained="laion2b_s32b_b82k",
+        approx_size_mb=1710,
+        description="Highest semantic precision; recommended with CUDA or Apple Silicon GPU.",
+    ),
+]
+
+CATALOG_BY_ID: Dict[str, ModelSpec] = {m.id: m for m in CATALOG_MODELS}
+
+
+def resolve_model_spec(model_id: str, arch: Optional[str] = None, pretrained: Optional[str] = None) -> ModelSpec:
+    if model_id in CATALOG_BY_ID:
+        return CATALOG_BY_ID[model_id]
+    if arch and pretrained:
+        return ModelSpec(
+            id=model_id,
+            display_name=model_id,
+            arch=arch,
+            pretrained=pretrained,
+            approx_size_mb=0,
+            description="Custom OpenCLIP model",
+        )
+    raise HTTPException(status_code=400, detail=f"Unknown model_id '{model_id}' and no arch/pretrained provided.")
+
+
+def get_cache_dir() -> str:
+    return os.environ.get("HF_HOME") or os.environ.get("TORCH_HOME") or str(Path.home() / ".cache" / "huggingface")
+
+
+def detect_device() -> str:
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def is_model_cached(spec: ModelSpec) -> bool:
+    """Checks whether model weights exist locally without initiating any download."""
+    try:
+        import open_clip  # type: ignore
+
+        cfg = open_clip.get_pretrained_cfg(spec.arch, spec.pretrained)
+        if not cfg:
+            return False
+        hf_hub = cfg.get("hf_hub")
+        if hf_hub:
+            from huggingface_hub import try_to_load_from_cache  # type: ignore
+
+            repo_id = hf_hub.rstrip("/")
+            for fname in ("open_clip_pytorch_model.bin", "open_clip_model.safetensors", "pytorch_model.bin"):
+                hit = try_to_load_from_cache(repo_id=repo_id, filename=fname, cache_dir=os.environ.get("HF_HOME"))
+                if isinstance(hit, str) and Path(hit).exists():
+                    return True
+            return False
+
+        # Fallback for direct URL checkpoints cached in TORCH_HOME / open_clip cache.
+        url = cfg.get("url", "")
+        if url:
+            filename = Path(url.split("?")[0]).name
+            cache_root = Path(os.environ.get("TORCH_HOME") or (Path.home() / ".cache" / "clip"))
+            for p in cache_root.rglob(filename):
+                if p.is_file() and p.stat().st_size > 0:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+class ModelBackend:
+    """Manages loaded OpenCLIP model state and inference on the detected device."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.device: str = detect_device()
+        self.loaded_model_id: Optional[str] = None
+        self.model: Any = None
+        self.preprocess: Any = None
+        self.tokenizer: Any = None
+        self.dim: int = 0
+
+    def load(
+        self,
+        spec: ModelSpec,
+        allow_download: bool,
+        progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
+        with self.lock:
+            if self.loaded_model_id == spec.id and self.model is not None:
+                if progress_cb:
+                    progress_cb({"phase": "ready", "model_id": spec.id, "percent": 100.0, "message": "Model already loaded"})
+                return {"model_id": spec.id, "dim": self.dim, "device": self.device, "cached": True}
+
+            cached = is_model_cached(spec)
+            if not cached and not allow_download:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "model_not_cached",
+                        "model_id": spec.id,
+                        "approx_size_mb": spec.approx_size_mb,
+                        "message": f"Model '{spec.id}' is not cached locally and allow_download is false.",
+                    },
+                )
+
+            if progress_cb:
+                phase = "loading" if cached else "downloading"
+                msg = f"Loading {spec.display_name} from local cache..." if cached else f"Downloading {spec.display_name} (~{spec.approx_size_mb} MB)..."
+                progress_cb({
+                    "phase": phase,
+                    "model_id": spec.id,
+                    "downloaded_bytes": 0,
+                    "total_bytes": spec.approx_size_mb * 1024 * 1024,
+                    "percent": 10.0 if cached else 0.0,
+                    "message": msg,
+                })
+
+            import open_clip  # type: ignore
+            import torch  # type: ignore
+
+            # Monitor cache directory size growth in background while downloading weights
+            # so the UI progress bar advances smoothly during HuggingFace/torch fetches.
+            stop_monitor = threading.Event()
+            cache_dir = Path(get_cache_dir())
+            start_bytes = _dir_size_bytes(cache_dir)
+            expected_bytes = max(spec.approx_size_mb * 1024 * 1024, 1)
+
+            def _monitor() -> None:
+                while not stop_monitor.is_set() and not cached:
+                    current_bytes = max(0, _dir_size_bytes(cache_dir) - start_bytes)
+                    pct = min(92.0, (current_bytes / expected_bytes) * 100.0)
+                    if progress_cb:
+                        progress_cb({
+                            "phase": "downloading",
+                            "model_id": spec.id,
+                            "downloaded_bytes": current_bytes,
+                            "total_bytes": expected_bytes,
+                            "percent": round(pct, 1),
+                            "message": f"Downloading {spec.id}...",
+                        })
+                    stop_monitor.wait(0.4)
+
+            mon_thread = threading.Thread(target=_monitor, daemon=True)
+            if progress_cb and not cached:
+                mon_thread.start()
+
+            try:
+                model, _, preprocess = open_clip.create_model_and_transforms(
+                    spec.arch, pretrained=spec.pretrained, device=self.device
+                )
+                model.eval()
+                tokenizer = open_clip.get_tokenizer(spec.arch)
+
+                # Probe embedding dimension cleanly with a zero-cost dummy text pass.
+                with torch.no_grad():
+                    tokens = tokenizer(["probe"]).to(self.device)
+                    feat = model.encode_text(tokens)
+                    dim = int(feat.shape[-1])
+            finally:
+                stop_monitor.set()
+                if mon_thread.is_alive():
+                    mon_thread.join(timeout=1.0)
+
+            self.model = model
+            self.preprocess = preprocess
+            self.tokenizer = tokenizer
+            self.loaded_model_id = spec.id
+            self.dim = dim
+
+            if progress_cb:
+                progress_cb({
+                    "phase": "ready",
+                    "model_id": spec.id,
+                    "downloaded_bytes": expected_bytes,
+                    "total_bytes": expected_bytes,
+                    "percent": 100.0,
+                    "message": f"{spec.display_name} ready on {self.device.upper()}",
+                })
+
+            return {"model_id": spec.id, "dim": self.dim, "device": self.device, "cached": True}
+
+    def embed_images(self, paths: List[str]) -> Dict[str, Any]:
+        if self.model is None:
+            raise HTTPException(status_code=409, detail={"code": "model_not_loaded", "message": "No model loaded."})
+
+        import torch  # type: ignore
+        from PIL import Image  # type: ignore
+
+        tensors = []
+        valid_indices = []
+        failed = []
+
+        for idx, p in enumerate(paths):
+            try:
+                with Image.open(p) as im:
+                    rgb = im.convert("RGB")
+                    tensors.append(self.preprocess(rgb))
+                    valid_indices.append(idx)
+            except Exception as exc:
+                failed.append({"path": p, "error": str(exc)})
+
+        vectors: List[Optional[List[float]]] = [None] * len(paths)
+        if tensors:
+            batch = torch.stack(tensors).to(self.device)
+            with torch.no_grad():
+                feats = self.model.encode_image(batch)
+                feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+                arr = feats.cpu().numpy().astype("float32")
+            for pos, orig_idx in enumerate(valid_indices):
+                vectors[orig_idx] = arr[pos].tolist()
+
+        return {
+            "model_id": self.loaded_model_id,
+            "dim": self.dim,
+            "vectors": vectors,
+            "failed": failed,
+        }
+
+    def embed_texts(self, texts: List[str]) -> Dict[str, Any]:
+        if self.model is None:
+            raise HTTPException(status_code=409, detail={"code": "model_not_loaded", "message": "No model loaded."})
+
+        import torch  # type: ignore
+
+        if not texts:
+            return {"model_id": self.loaded_model_id, "dim": self.dim, "vectors": []}
+
+        tokens = self.tokenizer(texts).to(self.device)
+        with torch.no_grad():
+            feats = self.model.encode_text(tokens)
+            feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+            arr = feats.cpu().numpy().astype("float32")
+        return {
+            "model_id": self.loaded_model_id,
+            "dim": self.dim,
+            "vectors": [row.tolist() for row in arr],
+        }
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    for p in path.rglob("*"):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+# --- Request/Response Pydantic Schemas ---
+
+
+class LoadModelRequest(BaseModel):
+    model_id: str = "ViT-B-32"
+    arch: Optional[str] = None
+    pretrained: Optional[str] = None
+    allow_download: bool = False
+
+
+class EmbedImagesRequest(BaseModel):
+    paths: List[str] = Field(default_factory=list)
+
+
+class EmbedTextsRequest(BaseModel):
+    texts: List[str] = Field(default_factory=list)
+
+
+class ClusterRequest(BaseModel):
+    vectors: List[List[float]]
+    method: str = "kmeans"  # "kmeans" or "hdbscan"
+    n_clusters: int = 8
+    min_cluster_size: int = 5
+
+
+class LabelRequest(BaseModel):
+    centroid: List[float]
+    vocabulary: List[str] = Field(default_factory=list)
+    sample_image_paths: List[str] = Field(default_factory=list)
+    vlm_enabled: bool = False
+    vlm_endpoint: str = "http://127.0.0.1:11434"
+    vlm_model: str = ""
+
+
+def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
+    app = FastAPI(title="Local AI Media Organizer Sidecar", version="0.1.0")
+    be = backend_instance or ModelBackend()
+
+    @app.get("/health")
+    def health() -> Dict[str, Any]:
+        return {
+            "status": "ok",
+            "device": be.device,
+            "loaded_model": be.loaded_model_id or "",
+            "dim": be.dim,
+            "cache_dir": get_cache_dir(),
+        }
+
+    @app.get("/models")
+    def list_models() -> Dict[str, Any]:
+        models = []
+        for spec in CATALOG_MODELS:
+            entry = asdict(spec)
+            entry["cached"] = is_model_cached(spec)
+            entry["loaded"] = be.loaded_model_id == spec.id
+            models.append(entry)
+        return {"models": models, "device": be.device, "cache_dir": get_cache_dir()}
+
+    @app.post("/models/load")
+    def load_model(req: LoadModelRequest) -> Dict[str, Any]:
+        spec = resolve_model_spec(req.model_id, req.arch, req.pretrained)
+        return be.load(spec, allow_download=req.allow_download)
+
+    @app.post("/models/download")
+    def download_model(req: LoadModelRequest) -> StreamingResponse:
+        spec = resolve_model_spec(req.model_id, req.arch, req.pretrained)
+        if not req.allow_download and not is_model_cached(spec):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "model_not_cached",
+                    "model_id": spec.id,
+                    "approx_size_mb": spec.approx_size_mb,
+                    "message": "Explicit user consent (allow_download=true) is required to download model weights.",
+                },
+            )
+
+        def event_stream():
+            events: List[Dict[str, Any]] = []
+            cond = threading.Condition()
+            done = {"flag": False, "error": None}
+
+            def push(ev: Dict[str, Any]) -> None:
+                with cond:
+                    events.append(ev)
+                    cond.notify_all()
+
+            def worker() -> None:
+                try:
+                    be.load(spec, allow_download=req.allow_download, progress_cb=push)
+                except HTTPException as exc:
+                    with cond:
+                        done["error"] = exc.detail
+                except Exception as exc:
+                    with cond:
+                        done["error"] = str(exc)
+                finally:
+                    with cond:
+                        done["flag"] = True
+                        cond.notify_all()
+
+            t = threading.Thread(target=worker, daemon=True)
+            t.start()
+
+            idx = 0
+            while True:
+                with cond:
+                    while idx >= len(events) and not done["flag"]:
+                        cond.wait(timeout=0.5)
+                    while idx < len(events):
+                        line = json.dumps(events[idx]) + "\n"
+                        idx += 1
+                        yield line
+                    if done["flag"]:
+                        if done["error"] is not None:
+                            yield json.dumps({"phase": "error", "model_id": spec.id, "message": str(done["error"])}) + "\n"
+                        break
+
+        return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+
+    @app.post("/embed/images")
+    def embed_images(req: EmbedImagesRequest) -> Dict[str, Any]:
+        return be.embed_images(req.paths)
+
+    @app.post("/embed/texts")
+    def embed_texts(req: EmbedTextsRequest) -> Dict[str, Any]:
+        return be.embed_texts(req.texts)
+
+    @app.post("/cluster")
+    def cluster_vectors(req: ClusterRequest) -> Dict[str, Any]:
+        import numpy as np  # type: ignore
+        from sklearn.cluster import KMeans  # type: ignore
+
+        if not req.vectors:
+            return {"labels": [], "centroids": [], "representative_indices": {}}
+
+        x = np.asarray(req.vectors, dtype="float32")
+        norms = np.linalg.norm(x, axis=1, keepdims=True)
+        x = x / np.clip(norms, 1e-12, None)
+
+        labels: np.ndarray
+        if req.method == "hdbscan":
+            try:
+                import hdbscan  # type: ignore
+
+                clusterer = hdbscan.HDBSCAN(min_cluster_size=max(2, req.min_cluster_size), metric="euclidean")
+                labels = clusterer.fit_predict(x)
+            except ImportError:
+                k = max(1, min(req.n_clusters, len(x)))
+                labels = KMeans(n_clusters=k, n_init="auto", random_state=42).fit_predict(x)
+        else:
+            k = max(1, min(req.n_clusters, len(x)))
+            labels = KMeans(n_clusters=k, n_init="auto", random_state=42).fit_predict(x)
+
+        centroids: Dict[str, List[float]] = {}
+        reps: Dict[str, List[int]] = {}
+        for cid in sorted(set(int(v) for v in labels if v >= 0)):
+            idxs = np.where(labels == cid)[0]
+            mean_vec = x[idxs].mean(axis=0)
+            mean_vec = mean_vec / max(float(np.linalg.norm(mean_vec)), 1e-12)
+            centroids[str(cid)] = mean_vec.tolist()
+            sims = x[idxs] @ mean_vec
+            top_order = idxs[np.argsort(-sims)[:3]]
+            reps[str(cid)] = [int(i) for i in top_order]
+
+        return {
+            "labels": [int(v) for v in labels],
+            "centroids": centroids,
+            "representative_indices": reps,
+        }
+
+    @app.post("/label")
+    def suggest_label(req: LabelRequest) -> Dict[str, Any]:
+        import numpy as np  # type: ignore
+
+        suggestions: List[Dict[str, Any]] = []
+        if req.vlm_enabled and req.vlm_model and req.sample_image_paths:
+            vlm_name = _query_ollama_vlm(req.vlm_endpoint, req.vlm_model, req.sample_image_paths[:3])
+            if vlm_name:
+                suggestions.append({"label": vlm_name, "score": 1.0, "source": "vlm"})
+
+        vocab = req.vocabulary or [
+            "Travel", "Family", "Nature", "Food", "Pets", "Screenshots",
+            "Receipts", "Architecture", "Portraits", "Sports", "Events", "Art",
+        ]
+        if vocab and be.model is not None:
+            txt_res = be.embed_texts(vocab)
+            c = np.asarray(req.centroid, dtype="float32")
+            c = c / max(float(np.linalg.norm(c)), 1e-12)
+            mat = np.asarray(txt_res["vectors"], dtype="float32")
+            scores = mat @ c
+            order = np.argsort(-scores)[:5]
+            for idx in order:
+                suggestions.append({"label": vocab[int(idx)], "score": float(scores[int(idx)]), "source": "clip_vocab"})
+
+        return {"suggestions": suggestions}
+
+    return app
+
+
+def _query_ollama_vlm(endpoint: str, model: str, image_paths: List[str]) -> str:
+    try:
+        import httpx  # type: ignore
+
+        encoded = []
+        for p in image_paths:
+            with open(p, "rb") as f:
+                encoded.append(base64.b64encode(f.read()).decode("ascii"))
+        resp = httpx.post(
+            f"{endpoint.rstrip('/')}/api/chat",
+            json={
+                "model": model,
+                "stream": False,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Give a concise 1-3 word folder category name for these photos. Reply with only the folder name.",
+                        "images": encoded,
+                    }
+                ],
+            },
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return str(data.get("message", {}).get("content", "")).strip().splitlines()[0][:40]
+    except Exception:
+        return ""
+
+
+app = create_app()
