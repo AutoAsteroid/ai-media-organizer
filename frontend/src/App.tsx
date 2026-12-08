@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Pencil,
   ScanSearch,
+  Search,
   Sparkles,
   CopyCheck,
   X,
@@ -32,6 +33,7 @@ import { WorkspaceHome } from "./components/WorkspaceHome";
 import { ModelConsentModal } from "./components/ModelConsentModal";
 import { DuplicatesTab } from "./components/DuplicatesTab";
 import { OrganizerSplitPane } from "./components/OrganizerSplitPane";
+import { SemanticSearchTab, type FindSimilarTrigger } from "./components/SemanticSearchTab";
 import { DryRunAndHistoryModal } from "./components/DryRunAndHistoryModal";
 
 export default function App() {
@@ -40,7 +42,8 @@ export default function App() {
   const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
   const [view, setView] = useState<WorkspaceViewDTO | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDTO[]>([]);
-  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates">("organizer");
+  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates" | "search">("organizer");
+  const [similarTrigger, setSimilarTrigger] = useState<FindSimilarTrigger | null>(null);
 
   const [showNewWS, setShowNewWS] = useState(false);
   const [editingWS, setEditingWS] = useState<WorkspaceDTO | null>(null);
@@ -281,6 +284,7 @@ export default function App() {
     setRenamingActive(false);
     setStatusMsg("");
     setActiveTab("organizer");
+    setSimilarTrigger(null);
     if (activeWS?.id !== ws.id) {
       setView(null);
       setDupGroups([]);
@@ -303,6 +307,7 @@ export default function App() {
     setView(null);
     setDupGroups([]);
     setLastSavedBatch(null);
+    setSimilarTrigger(null);
   };
 
   const handleRenameWorkspace = async (workspaceID: string, newName: string) => {
@@ -571,6 +576,14 @@ export default function App() {
           >
             <CopyCheck className="h-3.5 w-3.5" /> Duplicates Review ({dupGroups.length})
           </button>
+          <button
+            onClick={() => setActiveTab("search")}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ${
+              activeTab === "search" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" /> Semantic Search
+          </button>
         </div>
       )}
 
@@ -600,6 +613,16 @@ export default function App() {
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
             onSimilarityChange={(pct) => void handleSimilarityChange(pct)}
           />
+        ) : activeTab === "search" ? (
+          <SemanticSearchTab
+            workspace={activeWS}
+            folders={view?.folders || []}
+            embeddedCount={(view?.items || []).filter((it) => it.has_embedding).length}
+            similarTrigger={similarTrigger}
+            onEnsureEmbeddings={ensureEmbeddingsReady}
+            onViewChange={setView}
+            onRefresh={() => void refreshWorkspaceData(activeWS.id)}
+          />
         ) : view ? (
           <OrganizerSplitPane
             view={view}
@@ -607,6 +630,15 @@ export default function App() {
             isScanning={scanningWSID === activeWS.id}
             onRunAISort={(req) => handleEmbedAndSort(req)}
             onEnsureEmbeddings={ensureEmbeddingsReady}
+            onFindSimilar={(item) => {
+              setSimilarTrigger({
+                mediaID: item.media_id,
+                filename: item.filename,
+                hasEmbedding: item.has_embedding,
+                nonce: Date.now() + Math.random(),
+              });
+              setActiveTab("search");
+            }}
             onViewChange={setView}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
           />

@@ -369,3 +369,24 @@ export interface ApplyAutoDiscoverRequest {
   noise_media_ids: string[];
   replace_existing: boolean;
 }
+
+export interface SemanticSearchResultDTO {
+  media_id: string;
+  filename: string;
+  extension: string;
+  source_path: string;
+  media_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  date_iso: string;
+  thumb_url: string;
+  media_url: string;
+  folder_id: string;
+  folder_name: string;
+  folder_rel_path: string;
+  source: string;
+  proposed_rel_path: string;
+  score: number;
+  similarity_pct: number;
+}

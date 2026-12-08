@@ -13,6 +13,7 @@ import {
   Maximize2,
   Pencil,
   Plus,
+  Search,
   Sliders,
   Sparkles,
   Trash2,
@@ -41,6 +42,7 @@ interface Props {
   isScanning?: boolean;
   onRunAISort: (req?: ClassifyRequest) => Promise<void>;
   onEnsureEmbeddings: () => Promise<boolean>;
+  onFindSimilar?: (item: OrganizerItemDTO) => void;
   onViewChange: (next: WorkspaceViewDTO) => void;
   onRefresh: () => void;
 }
@@ -62,6 +64,7 @@ export function OrganizerSplitPane({
   isScanning = false,
   onRunAISort,
   onEnsureEmbeddings,
+  onFindSimilar,
   onViewChange,
   onRefresh,
 }: Props) {
@@ -1021,6 +1024,7 @@ export function OrganizerSplitPane({
                         selectable
                         selected={selectedManualIDs.includes(it.media_id)}
                         onToggleSelect={() => toggleManualSelection(it.media_id)}
+                        onFindSimilar={onFindSimilar ? () => onFindSimilar(it) : undefined}
                         onPreview={() => setPreviewIndex(vRow.index * cols + colIdx)}
                         onDragStart={() => setDraggedMediaID(it.media_id)}
                         onDragEnd={() => {
@@ -1219,6 +1223,17 @@ export function OrganizerSplitPane({
         index={previewIndex ?? 0}
         onIndexChange={setPreviewIndex}
         onClose={() => setPreviewIndex(null)}
+        onFindSimilar={
+          onFindSimilar
+            ? (previewItem) => {
+                const match = filteredItems.find((it) => it.media_id === previewItem.id);
+                if (match && match.source !== "duplicate") {
+                  setPreviewIndex(null);
+                  onFindSimilar(match);
+                }
+              }
+            : undefined
+        }
       />
     </div>
   );
@@ -1237,6 +1252,7 @@ function MediaCard({
   selectable = false,
   selected = false,
   onToggleSelect,
+  onFindSimilar,
   onPreview,
   onDragStart,
   onDragEnd,
@@ -1245,11 +1261,16 @@ function MediaCard({
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: () => void;
+  onFindSimilar?: () => void;
   onPreview: () => void;
   onDragStart: () => void;
   onDragEnd: () => void;
 }) {
   const isDuplicate = item.source === "duplicate";
+  const canFindSimilar =
+    Boolean(onFindSimilar) &&
+    !isDuplicate &&
+    (item.media_type === "image" || item.media_type === "gif" || item.media_type === "video");
   return (
     <div
       draggable={!isDuplicate}
@@ -1293,6 +1314,19 @@ function MediaCard({
           <Maximize2 className="h-3 w-3" />
         </span>
         <div className="absolute bottom-2 right-2 flex items-center gap-1">
+          {canFindSimilar && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFindSimilar?.();
+              }}
+              title="Find Similar in Semantic Search"
+              className="flex items-center gap-1 rounded border border-slate-600 bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 transition hover:border-indigo-400 hover:bg-indigo-600 hover:text-white"
+            >
+              <Search className="h-2.5 w-2.5" /> Similar
+            </button>
+          )}
           {item.is_locked && item.source === "manual" && (
             <span
               title="Manual assignment (protected from AI re-sorting; you can still move or re-assign it manually)"

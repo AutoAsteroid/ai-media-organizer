@@ -47,6 +47,7 @@ type Service struct {
 	sidecarErr     string
 	sessions       map[string]*classifier.Session
 	videoKeyframes map[string]map[string][]string
+	queryVecCache  *classifier.QueryVectorCache
 }
 
 // ServiceConfig configures Service dependencies.
@@ -96,6 +97,7 @@ func NewService(cfg ServiceConfig) *Service {
 		clusterLabeler: cfg.ClusterLabeler,
 		sessions:       make(map[string]*classifier.Session),
 		videoKeyframes: make(map[string]map[string][]string),
+		queryVecCache:  classifier.NewQueryVectorCache(0),
 	}
 	return s
 }
@@ -830,13 +832,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 	}, nil
 }
 
-func mediaToOrganizerDTO(
-	wsID string,
-	it db.MediaItem,
-	folderID, source, proposedRelPath string,
-	conf, margin float64,
-	isSeed, isLocked, hasEmb bool,
-) OrganizerItemDTO {
+func mediaDimensionsAndDate(it db.MediaItem) (int, int, string) {
 	w, h := 0, 0
 	if it.Width != nil {
 		w = *it.Width
@@ -848,6 +844,17 @@ func mediaToOrganizerDTO(
 	if it.ExifTakenAt != nil {
 		dateStr = it.ExifTakenAt.Format(time.RFC3339)
 	}
+	return w, h, dateStr
+}
+
+func mediaToOrganizerDTO(
+	wsID string,
+	it db.MediaItem,
+	folderID, source, proposedRelPath string,
+	conf, margin float64,
+	isSeed, isLocked, hasEmb bool,
+) OrganizerItemDTO {
+	w, h, dateStr := mediaDimensionsAndDate(it)
 	return OrganizerItemDTO{
 		MediaID:         it.ID,
 		Filename:        it.Filename,
@@ -869,6 +876,34 @@ func mediaToOrganizerDTO(
 		ProposedRelPath: proposedRelPath,
 		HasEmbedding:    hasEmb,
 	}
+}
+
+func searchMatchesToDTOs(wsID string, matches []classifier.SearchMatch) []SemanticSearchResultDTO {
+	out := make([]SemanticSearchResultDTO, 0, len(matches))
+	for _, m := range matches {
+		w, h, dateStr := mediaDimensionsAndDate(m.Item)
+		out = append(out, SemanticSearchResultDTO{
+			MediaID:         m.Item.ID,
+			Filename:        m.Item.Filename,
+			Extension:       m.Item.Extension,
+			SourcePath:      m.Item.SourcePath,
+			MediaType:       string(m.Item.MediaType),
+			SizeBytes:       m.Item.SizeBytes,
+			Width:           w,
+			Height:          h,
+			DateISO:         dateStr,
+			ThumbURL:        ThumbURL(wsID, m.Item.ThumbPath),
+			MediaURL:        MediaURL(wsID, m.Item.ID),
+			FolderID:        m.FolderID,
+			FolderName:      m.FolderName,
+			FolderRelPath:   m.FolderRelPath,
+			Source:          m.Source,
+			ProposedRelPath: m.ProposedRelPath,
+			Score:           m.Score,
+			SimilarityPct:   m.SimilarityPct,
+		})
+	}
+	return out
 }
 
 // CreateFolder adds a virtual category node to the workspace tree.
@@ -1344,6 +1379,71 @@ func (s *Service) ApplyDiscoveredCategories(req ApplyAutoDiscoverRequest) (Works
 	}
 	s.invalidateSession(ws.ID)
 	return s.GetWorkspaceView(ws.ID)
+}
+
+// SearchSemantic encodes query via the loaded AI text encoder (caching recent query vectors
+// safely with sync.RWMutex) and ranks embedded workspace items by cosine similarity using the
+// default minimum similarity filter to hide low-relevance noise.
+func (s *Service) SearchSemantic(workspaceID string, query string, limit int) ([]SemanticSearchResultDTO, error) {
+	return s.SearchSemanticWithMinScore(workspaceID, query, limit, classifier.DefaultMinSearchScore)
+}
+
+// SearchSemanticWithMinScore performs text-to-media semantic search with an explicit minScore threshold.
+func (s *Service) SearchSemanticWithMinScore(workspaceID string, query string, limit int, minScore float64) ([]SemanticSearchResultDTO, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return []SemanticSearchResultDTO{}, nil
+	}
+
+	s.mu.Lock()
+	emb := s.embedder
+	s.mu.Unlock()
+	if emb == nil {
+		if _, err := s.EnsureSidecarStarted(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		emb = s.embedder
+		s.mu.Unlock()
+	}
+	if emb == nil {
+		return nil, ai.ErrSidecarDepsMissing
+	}
+
+	modelID := ws.AIModel
+	if st, err := emb.Health(s.bgCtx()); err == nil && st.LoadedModel != "" {
+		modelID = st.LoadedModel
+	}
+
+	matches, err := classifier.SearchWorkspaceByText(
+		s.bgCtx(), s.repo, emb, s.queryVecCache, ws.ID, modelID, trimmed, limit, minScore,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return searchMatchesToDTOs(ws.ID, matches), nil
+}
+
+// FindSimilar ranks embedded workspace items visually similar to mediaID using its stored
+// embedding vector in SQLite, excluding mediaID itself, with the default noise filter.
+func (s *Service) FindSimilar(workspaceID string, mediaID string, limit int) ([]SemanticSearchResultDTO, error) {
+	return s.FindSimilarWithMinScore(workspaceID, mediaID, limit, classifier.DefaultMinSearchScore)
+}
+
+// FindSimilarWithMinScore performs item-to-item visual similarity search with an explicit minScore threshold.
+func (s *Service) FindSimilarWithMinScore(workspaceID string, mediaID string, limit int, minScore float64) ([]SemanticSearchResultDTO, error) {
+	if _, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID); err != nil {
+		return nil, err
+	}
+	matches, err := classifier.FindSimilarWorkspaceMedia(s.bgCtx(), s.repo, workspaceID, mediaID, limit, minScore)
+	if err != nil {
+		return nil, err
+	}
+	return searchMatchesToDTOs(workspaceID, matches), nil
 }
 
 func (s *Service) getSession(workspaceID string) (*classifier.Session, db.Workspace, error) {

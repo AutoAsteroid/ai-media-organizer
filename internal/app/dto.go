@@ -221,6 +221,28 @@ type ApplyAutoDiscoverRequest struct {
 	ReplaceExisting bool              `json:"replace_existing"`
 }
 
+// SemanticSearchResultDTO represents one matched media item from Semantic Search or Find Similar.
+type SemanticSearchResultDTO struct {
+	MediaID         string  `json:"media_id"`
+	Filename        string  `json:"filename"`
+	Extension       string  `json:"extension"`
+	SourcePath      string  `json:"source_path"`
+	MediaType       string  `json:"media_type"`
+	SizeBytes       int64   `json:"size_bytes"`
+	Width           int     `json:"width"`
+	Height          int     `json:"height"`
+	DateISO         string  `json:"date_iso"`
+	ThumbURL        string  `json:"thumb_url"`
+	MediaURL        string  `json:"media_url"`
+	FolderID        string  `json:"folder_id"`
+	FolderName      string  `json:"folder_name"`
+	FolderRelPath   string  `json:"folder_rel_path"`
+	Source          string  `json:"source"`
+	ProposedRelPath string  `json:"proposed_rel_path"`
+	Score           float64 `json:"score"`
+	SimilarityPct   int     `json:"similarity_pct"`
+}
+
 func clusterDraftToModel(d ClusterDraftDTO) classifier.ClusterDraft {
 	return classifier.ClusterDraft{
 		ClusterID:      d.ClusterID,

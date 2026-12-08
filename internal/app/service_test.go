@@ -660,3 +660,96 @@ func TestRenameFolderUpdatesPathsAndBlocksInvalidRenames(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceSearchSemanticAndFindSimilar(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	for name, col := range map[string]color.RGBA{
+		"sunset.png": {R: 250, G: 120, B: 40, A: 255},
+		"beach.png":  {R: 40, G: 180, B: 240, A: 255},
+	} {
+		f, err := os.Create(filepath.Join(srcDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		im := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		for y := 0; y < 8; y++ {
+			for x := 0; x < 8; x++ {
+				im.SetRGBA(x, y, col)
+			}
+		}
+		if err := png.Encode(f, im); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+
+	svc := app.NewService(app.ServiceConfig{
+		Store:        store,
+		ThumbBaseDir: t.TempDir(),
+		Embedder:     &stubAI{cached: true},
+		ModelManager: &stubAI{cached: true},
+	})
+
+	ws, err := svc.CreateWorkspace(app.CreateWorkspaceRequest{
+		Name:            "SearchSvc",
+		SourcePaths:     []string{srcDir},
+		DestinationPath: dstDir,
+		AIModel:         "ViT-B-32",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ScanWorkspace(ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EmbedWorkspace(ws.ID, "ViT-B-32", false); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := svc.CreateFolder(ws.ID, "", "Landscapes", "outdoor views")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(view.Items))
+	}
+	if _, err := svc.AssignManual(ws.ID, view.Items[0].MediaID, folder.ID, false, app.ClassifyRequest{MinConfidence: 0.2}); err != nil {
+		t.Fatal(err)
+	}
+
+	results, err := svc.SearchSemantic(ws.ID, "outdoor sunset", 10)
+	if err != nil {
+		t.Fatalf("SearchSemantic: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 search results from stubAI matching vectors, got %d", len(results))
+	}
+	var assignedMatched bool
+	for _, r := range results {
+		if r.MediaID == view.Items[0].MediaID && r.FolderName == "Landscapes" && r.SimilarityPct == 100 {
+			assignedMatched = true
+		}
+	}
+	if !assignedMatched {
+		t.Fatalf("expected Landscapes folder badge and 100%% match on item[0], got %+v", results)
+	}
+
+	similar, err := svc.FindSimilar(ws.ID, view.Items[0].MediaID, 10)
+	if err != nil {
+		t.Fatalf("FindSimilar: %v", err)
+	}
+	if len(similar) != 1 || similar[0].MediaID != view.Items[1].MediaID {
+		t.Fatalf("expected FindSimilar to exclude anchor and return item[1], got %+v", similar)
+	}
+}

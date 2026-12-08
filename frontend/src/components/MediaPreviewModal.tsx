@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, FileText, Video, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, Search, Video, X } from "lucide-react";
 import { formatBytes } from "../lib/bridge";
 
 export interface PreviewMediaItem {
@@ -24,6 +24,7 @@ interface Props {
   index: number;
   onIndexChange: (nextIndex: number) => void;
   onClose: () => void;
+  onFindSimilar?: (item: PreviewMediaItem) => void;
 }
 
 const VIDEO_PREVIEW_EXTS = [".mp4", ".webm", ".mov", ".m4v"];
@@ -34,7 +35,7 @@ function isPlayableVideo(item: PreviewMediaItem): boolean {
   return VIDEO_PREVIEW_EXTS.some((ext) => lower.endsWith(ext));
 }
 
-export function MediaPreviewModal({ open, items, index, onIndexChange, onClose }: Props) {
+export function MediaPreviewModal({ open, items, index, onIndexChange, onClose, onFindSimilar }: Props) {
   const [useThumbFallback, setUseThumbFallback] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
 
@@ -99,13 +100,25 @@ export function MediaPreviewModal({ open, items, index, onIndexChange, onClose }
           </span>
         </div>
 
-        <button
-          onClick={onClose}
-          className="ml-4 rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-500 hover:text-white"
-          title="Close preview (Esc)"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="ml-4 flex items-center gap-2">
+          {onFindSimilar && (current.media_type === "image" || current.media_type === "gif" || current.media_type === "video") && (
+            <button
+              type="button"
+              onClick={() => onFindSimilar(current)}
+              className="flex items-center gap-1.5 rounded-lg border border-indigo-500/60 bg-indigo-600/20 px-2.5 py-1 text-xs font-medium text-indigo-200 transition hover:bg-indigo-600 hover:text-white"
+              title="Find visually similar items in Semantic Search"
+            >
+              <Search className="h-3.5 w-3.5" /> Find Similar
+            </button>
+          )}
+          <button
+            onClick={onClose}
+            className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-500 hover:text-white"
+            title="Close preview (Esc)"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* Main Media Viewport */}
