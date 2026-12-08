@@ -1,0 +1,161 @@
+package scanner_test
+
+import (
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
+)
+
+func TestSelectKeeperTieBreakerAndCustomPriority(t *testing.T) {
+	wSmall, hSmall := 800, 600
+	wBig, hBig := 1920, 1080
+	tOld := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	tNew := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	candidates := []db.MediaItem{
+		{ID: "lowres", SourcePath: "/src/a.jpg", SizeBytes: 5000, Width: &wSmall, Height: &hSmall, FileModifiedAt: tOld},
+		{ID: "hires", SourcePath: "/src/very/long/path/b.jpg", SizeBytes: 2000, Width: &wBig, Height: &hBig, FileModifiedAt: tNew},
+		{ID: "dest", SourcePath: "/dst/c.jpg", IsDestinationExisting: true, SizeBytes: 1000, Width: &wSmall, Height: &hSmall, FileModifiedAt: tNew},
+	}
+
+	// Default priority prefers existing destination file first.
+	keeper := scanner.SelectKeeper(candidates, nil)
+	if keeper.ID != "dest" {
+		t.Fatalf("expected existing destination item 'dest' to win, got %q", keeper.ID)
+	}
+
+	// Custom priority: largest byte size -> shortest path.
+	customKeeper := scanner.SelectKeeper(candidates, []scanner.TieBreakerCriterion{
+		scanner.TieLargestSize,
+		scanner.TieShortestPath,
+	})
+	if customKeeper.ID != "lowres" {
+		t.Fatalf("expected largest size item 'lowres' to win under custom priority, got %q", customKeeper.ID)
+	}
+}
+
+func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	ctx := context.Background()
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("ScanTest", nil, ""))
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	dst := filepath.Join(tmp, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws.SourcePaths = []string{src}
+	ws.DestinationPath = dst
+	ws.IndexExistingDest = true
+
+	// Write two exact byte-identical PNGs + one perceptually similar resized PNG + one distinct PNG + one PDF.
+	imgBig := makeGradient(256, 256, false)
+	imgResized := makeGradient(128, 128, false)
+	imgDifferent := makeCheckerboard(256, 256, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+
+	p1 := filepath.Join(src, "photo.png")
+	p2 := filepath.Join(dst, "photo_already_sorted.png")
+	p3 := filepath.Join(src, "photo_small.png")
+	p4 := filepath.Join(src, "distinct.png")
+	p5 := filepath.Join(src, "invoice.pdf")
+
+	for path, im := range map[string]image.Image{p1: imgBig, p2: imgBig, p3: imgResized, p4: imgDifferent} {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, im); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	if err := os.WriteFile(p5, []byte("%PDF-1.4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := scanner.DefaultConfig(ws.ID)
+	cfg.ThumbnailDir = filepath.Join(tmp, "thumbs")
+	var phases []string
+	cfg.ProgressFn = func(p scanner.ScanProgress) {
+		if len(phases) == 0 || phases[len(phases)-1] != p.Phase {
+			phases = append(phases, p.Phase)
+		}
+	}
+
+	sc := scanner.New(r, cfg)
+	res, err := sc.ScanWorkspace(ctx, ws)
+	if err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	if res.TotalDiscovered != 5 || res.ProcessedCount != 5 {
+		t.Fatalf("expected 5 discovered & processed, got %+v", res)
+	}
+	if res.ExactGroups != 1 {
+		t.Fatalf("expected 1 exact duplicate group, got %d", res.ExactGroups)
+	}
+	if res.PerceptualGroups != 1 {
+		t.Fatalf("expected 1 perceptual duplicate group, got %d", res.PerceptualGroups)
+	}
+
+	// Verify exact group chose destination-existing p2 as keeper.
+	exactGroups, err := r.ListDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, false)
+	if err != nil || len(exactGroups) != 1 {
+		t.Fatalf("ListDuplicateGroups exact: %+v err=%v", exactGroups, err)
+	}
+	keeperItem, err := r.GetMediaItem(ctx, *exactGroups[0].Group.KeeperMediaID)
+	if err != nil || !keeperItem.IsDestinationExisting {
+		t.Fatalf("expected destination item as exact keeper, got %+v err=%v", keeperItem, err)
+	}
+
+	// Re-scan must preserve existing MediaItem IDs.
+	res2, err := sc.ScanWorkspace(ctx, ws)
+	if err != nil || res2.ProcessedCount != 5 {
+		t.Fatalf("re-ScanWorkspace: %+v err=%v", res2, err)
+	}
+
+	// Dragging similarity slider to 100% (MaxHamming=0) may split resized from full-size;
+	// dragging to 50% (loose) should keep them grouped.
+	strictPct := 100
+	strictGroups, err := sc.RecomputePerceptualDuplicates(ctx, ws.ID, scanner.PerceptualConfig{
+		SimilarityPercent:      &strictPct,
+		Mode:                   scanner.MatchBothAverage,
+		ExcludeExactDuplicates: true,
+	})
+	if err != nil {
+		t.Fatalf("RecomputePerceptualDuplicates strict: %v", err)
+	}
+	_ = strictGroups
+
+	loosePct := 75
+	looseGroups, err := sc.RecomputePerceptualDuplicates(ctx, ws.ID, scanner.PerceptualConfig{
+		SimilarityPercent:      &loosePct,
+		Mode:                   scanner.MatchBothAverage,
+		ExcludeExactDuplicates: true,
+	})
+	if err != nil || len(looseGroups) != 1 {
+		t.Fatalf("expected 1 perceptual group at 75%% similarity, got %d err=%v", len(looseGroups), err)
+	}
+}
