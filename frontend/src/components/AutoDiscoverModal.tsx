@@ -179,15 +179,15 @@ export function AutoDiscoverModal({
                 onChange={(e) => setMethod(e.target.value as "kmeans" | "hdbscan")}
                 className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
               >
-                <option value="kmeans">K-Means (Fixed Count)</option>
-                <option value="hdbscan">HDBSCAN (Density / Auto Count)</option>
+                <option value="kmeans">K-Means (Fixed Folder Count)</option>
+                <option value="hdbscan">HDBSCAN (Auto Folder Count)</option>
               </select>
             </div>
 
             {method === "kmeans" ? (
               <div>
                 <label className="mb-1 flex justify-between font-medium text-slate-300">
-                  <span>Target Clusters</span>
+                  <span>Target Folders</span>
                   <span className="font-mono text-indigo-300">{nClusters}</span>
                 </label>
                 <input
@@ -198,11 +198,17 @@ export function AutoDiscoverModal({
                   onChange={(e) => setNClusters(Number(e.target.value))}
                   className="mt-1.5 w-full accent-indigo-500"
                 />
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Always splits your items into this exact number of folders.
+                </p>
               </div>
             ) : (
               <div>
-                <label className="mb-1 flex justify-between font-medium text-slate-300">
-                  <span>Min Cluster Size</span>
+                <label
+                  className="mb-1 flex justify-between font-medium text-slate-300"
+                  title="Smallest group of similar items required to form a folder (not the folder count). Smaller = more folders; larger = fewer, bigger folders."
+                >
+                  <span>Min Items per Folder</span>
                   <span className="font-mono text-indigo-300">{minClusterSize}</span>
                 </label>
                 <input
@@ -213,6 +219,9 @@ export function AutoDiscoverModal({
                   onChange={(e) => setMinClusterSize(Number(e.target.value))}
                   className="mt-1.5 w-full accent-indigo-500"
                 />
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Smallest group size to form a folder (not folder count). Smaller = more folders; larger = fewer, bigger folders + outliers to Review.
+                </p>
               </div>
             )}
 

@@ -566,14 +566,17 @@ export function OrganizerSplitPane({
                     onChange={(e) => setClusterMethod(e.target.value as "kmeans" | "hdbscan")}
                     className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                   >
-                    <option value="kmeans">K-Means (Fixed Count)</option>
-                    <option value="hdbscan">HDBSCAN (Auto Density)</option>
+                    <option value="kmeans">K-Means (Fixed Folder Count)</option>
+                    <option value="hdbscan">HDBSCAN (Auto Folder Count)</option>
                   </select>
                 </label>
 
                 {clusterMethod === "kmeans" ? (
-                  <label className="flex items-center gap-1.5 text-slate-300">
-                    <span>Clusters:</span>
+                  <label
+                    className="flex items-center gap-1.5 text-slate-300"
+                    title="Always groups your items into this exact number of folders."
+                  >
+                    <span>Target Folders:</span>
                     <input
                       type="range"
                       min={2}
@@ -585,8 +588,11 @@ export function OrganizerSplitPane({
                     <span className="w-5 font-mono text-purple-300">{nClusters}</span>
                   </label>
                 ) : (
-                  <label className="flex items-center gap-1.5 text-slate-300">
-                    <span>Min Cluster Size:</span>
+                  <label
+                    className="flex items-center gap-1.5 text-slate-300"
+                    title="Smallest group of similar items required to form a folder (not the folder count). Smaller = more folders; larger = fewer, bigger folders + more items to Review."
+                  >
+                    <span>Min Items / Folder:</span>
                     <input
                       type="range"
                       min={2}
@@ -596,6 +602,7 @@ export function OrganizerSplitPane({
                       className="w-20 accent-purple-500"
                     />
                     <span className="w-5 font-mono text-purple-300">{minClusterSize}</span>
+                    <span className="text-[11px] text-slate-400">(smaller = more folders)</span>
                   </label>
                 )}
 
