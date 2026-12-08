@@ -237,6 +237,9 @@ func TestBootstrapSidecarUsesAbsolutePathsForUVCommands(t *testing.T) {
 	if !sawVenv || !sawPipReq {
 		t.Fatalf("missing expected uv commands; calls=%+v", calls)
 	}
+	if !strings.Contains(ai.CUDAIndexURL, "cu128") {
+		t.Fatalf("expected CUDAIndexURL to target cu128 for Blackwell GPUs, got %q", ai.CUDAIndexURL)
+	}
 }
 
 func TestScanLinesOrCRAndUVByteParsing(t *testing.T) {

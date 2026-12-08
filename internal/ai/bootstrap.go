@@ -23,7 +23,11 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
-const defaultUVBaseURL = "https://github.com/astral-sh/uv/releases/latest/download"
+const (
+	defaultUVBaseURL = "https://github.com/astral-sh/uv/releases/latest/download"
+	// CUDAIndexURL targets PyTorch CUDA 12.8 wheels with Blackwell (sm_120 / RTX 50-series) support.
+	CUDAIndexURL = "https://download.pytorch.org/whl/cu128"
+)
 
 // UVAssetForPlatform returns the official Astral uv release archive filename and
 // executable name for goos/goarch.
@@ -67,6 +71,19 @@ func DetectNvidiaGPU() bool {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "-L").Output()
 	return err == nil && strings.Contains(string(out), "GPU")
+}
+
+// CheckCUDAKernel verifies that pythonPath's PyTorch wheel can execute an actual
+// CUDA kernel on the GPU (catching unsupported GPU architectures like Blackwell sm_120
+// on older cu124 wheels).
+func CheckCUDAKernel(ctx context.Context, pythonPath string) error {
+	cmd := exec.CommandContext(ctx, pythonPath, "-B", "-c",
+		"import torch; assert torch.cuda.is_available(); (torch.zeros(4, device='cuda') + 1).sum().item()")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("cuda kernel check failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // EnsureUV locates uv on PATH or inside toolsDir, downloading and extracting the
@@ -229,7 +246,13 @@ func BootstrapSidecarWithDeps(
 	}
 	if depsChecker == nil {
 		depsChecker = func(c context.Context, pyPath, dir string) error {
-			return CheckDependencies(c, pyPath, dir)
+			if err := CheckDependencies(c, pyPath, dir); err != nil {
+				return err
+			}
+			if DetectNvidiaGPU() {
+				return CheckCUDAKernel(c, pyPath)
+			}
+			return nil
 		}
 	}
 
@@ -286,9 +309,10 @@ func BootstrapSidecarWithDeps(
 	if hasNvidia {
 		reqStartPct = 70.0
 		err := runPipWithProgress(ctx, uvPath, []string{
-			"pip", "install", "--cache-dir", uvCacheDir, "--python", absPyPath, "torch",
-			"--index-url", "https://download.pytorch.org/whl/cu124",
-		}, uvCacheDir, 35.0, 70.0, 2600*1024*1024, "Installing CUDA PyTorch...", progressFn, runner)
+			"pip", "install", "--upgrade", "--reinstall-package", "torch",
+			"--cache-dir", uvCacheDir, "--python", absPyPath, "torch",
+			"--index-url", CUDAIndexURL,
+		}, uvCacheDir, 35.0, 70.0, 2800*1024*1024, "Installing CUDA 12.8 PyTorch (Blackwell/RTX support)...", progressFn, runner)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()

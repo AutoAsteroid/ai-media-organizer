@@ -31,6 +31,7 @@ type SidecarStatus struct {
 	Dim            int                    `json:"dim"`
 	CacheDir       string                 `json:"cache_dir"`
 	BaseURL        string                 `json:"base_url,omitempty"`
+	CUDAWarning    string                 `json:"cuda_warning,omitempty"`
 	ActiveDownload *ModelDownloadProgress `json:"active_download,omitempty"`
 }
 
