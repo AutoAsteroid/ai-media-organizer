@@ -228,7 +228,7 @@ func (s *Service) GetSystemHealth() SystemHealth {
 	health := SystemHealth{
 		FFmpeg:     ff,
 		SetupGuide: ai.SetupInstructions(ai.DefaultSidecarConfig("").SidecarDir),
-		Catalog:    ai.CatalogModels(),
+		Catalog:    ai.CatalogModelsWithCache(s.sidecarCfg.ModelCacheDir),
 	}
 
 	s.mu.Lock()
@@ -286,9 +286,24 @@ func (s *Service) EnsureModel(modelID string, allowDownload bool) error {
 		return ai.ErrSidecarDepsMissing
 	}
 
-	return mgr.EnsureModel(ctx, modelID, allowDownload, func(p ai.ModelDownloadProgress) {
+	err := mgr.EnsureModel(ctx, modelID, allowDownload, func(p ai.ModelDownloadProgress) {
 		s.emit("model:download", p)
 	})
+	if errors.Is(err, ai.ErrSidecarDepsMissing) && allowDownload {
+		if _, bErr := s.bootstrapSidecarWithCtx(ctx, true); bErr != nil {
+			return bErr
+		}
+		s.mu.Lock()
+		mgr = s.modelManager
+		s.mu.Unlock()
+		if mgr == nil {
+			return ai.ErrSidecarDepsMissing
+		}
+		return mgr.EnsureModel(ctx, modelID, allowDownload, func(p ai.ModelDownloadProgress) {
+			s.emit("model:download", p)
+		})
+	}
+	return err
 }
 
 // GetModelDownloadStatus returns the latest non-blocking download/load progress.

@@ -246,7 +246,10 @@ func BootstrapSidecarWithDeps(
 	}
 	if depsChecker == nil {
 		depsChecker = func(c context.Context, pyPath, dir string) error {
-			if err := CheckDependencies(c, pyPath, dir); err != nil {
+			if err := CheckDependencies(c, pyPath, dir,
+				"fastapi", "uvicorn", "open_clip", "torch", "PIL", "sklearn",
+				"transformers", "sentencepiece", "google.protobuf",
+			); err != nil {
 				return err
 			}
 			if DetectNvidiaGPU() {

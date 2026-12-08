@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -180,5 +182,55 @@ func TestHTTPClientConsentProgressAndBatching(t *testing.T) {
 	tvecs, err := client.EmbedTexts(ctx, []string{"Travel"})
 	if err != nil || len(tvecs) != 1 {
 		t.Fatalf("EmbedTexts: %+v err=%v", tvecs, err)
+	}
+}
+
+func TestCatalogModelsWithCacheAndMissingDepsError(t *testing.T) {
+	cacheDir := t.TempDir()
+	// Populate ViT-B-32 and ViT-B-16-SigLIP inside HF hub snapshot structure.
+	b32Snap := filepath.Join(cacheDir, "hub", "models--laion--CLIP-ViT-B-32-laion2B-s34B-b79K", "snapshots", "rev1")
+	siglipSnap := filepath.Join(cacheDir, "hub", "models--timm--ViT-B-16-SigLIP", "snapshots", "rev1")
+	for p, body := range map[string]string{
+		filepath.Join(b32Snap, "open_clip_pytorch_model.bin"): "weights",
+		filepath.Join(siglipSnap, "open_clip_model.safetensors"): "siglip-weights",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	catalog := ai.CatalogModelsWithCache(cacheDir)
+	byID := make(map[string]ai.ModelSpec, len(catalog))
+	for _, m := range catalog {
+		byID[m.ID] = m
+	}
+	if !byID["ViT-B-32"].Cached || !byID["ViT-B-16-SigLIP"].Cached {
+		t.Fatalf("expected cached flags true for ViT-B-32 and ViT-B-16-SigLIP, got %+v", byID)
+	}
+	if byID["ViT-B-16"].Cached || byID["ViT-L-14"].Cached {
+		t.Fatalf("expected uncached models false, got %+v", byID)
+	}
+
+	// Verify HTTP 424 missing_model_deps maps cleanly to ErrSidecarDepsMissing.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/models/download", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusFailedDependency)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"detail": map[string]any{
+				"code":    "missing_model_deps",
+				"message": "SigLIP requires transformers, sentencepiece, and protobuf.",
+			},
+		})
+	})
+	client := ai.NewHTTPClient(ai.ClientConfig{
+		BaseURL:    "http://sidecar.local",
+		HTTPClient: &http.Client{Transport: handlerRoundTripper{handler: mux}},
+	})
+	err := client.EnsureModel(context.Background(), "ViT-B-16-SigLIP", true, nil)
+	if !errors.Is(err, ai.ErrSidecarDepsMissing) {
+		t.Fatalf("expected ErrSidecarDepsMissing, got %v", err)
 	}
 }

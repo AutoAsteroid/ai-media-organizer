@@ -314,6 +314,8 @@ func parseSidecarHTTPError(resp *http.Response) error {
 				return fmt.Errorf("%w (%w): %s", ErrConsentRequired, ErrModelNotCached, msg)
 			case "model_not_loaded":
 				return fmt.Errorf("%w: %s", ErrModelNotLoaded, msg)
+			case "missing_model_deps":
+				return fmt.Errorf("%w: %s", ErrSidecarDepsMissing, msg)
 			}
 			if msg != "" {
 				return fmt.Errorf("ai: sidecar HTTP %d (%s): %s", resp.StatusCode, code, msg)

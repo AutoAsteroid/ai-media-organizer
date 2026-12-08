@@ -6,6 +6,9 @@ package ai
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 )
 
 var (
@@ -87,6 +90,84 @@ func CatalogModels() []ModelSpec {
 			Description:  "Highest semantic precision; recommended with CUDA or Apple Silicon GPU.",
 		},
 	}
+}
+
+var catalogHFRepos = map[string]string{
+	"ViT-B-32":        "laion/CLIP-ViT-B-32-laion2B-s34B-b79K",
+	"ViT-B-16":        "laion/CLIP-ViT-B-16-laion2B-s34B-b88K",
+	"ViT-B-16-SigLIP": "timm/ViT-B-16-SigLIP",
+	"ViT-L-14":        "laion/CLIP-ViT-L-14-laion2B-s32B-b82K",
+}
+
+// CatalogModelsWithCache returns CatalogModels() with Cached populated directly
+// from local HuggingFace cache directories so startup UI renders cached badges
+// immediately before the Python sidecar finishes booting.
+func CatalogModelsWithCache(modelCacheDir string) []ModelSpec {
+	models := CatalogModels()
+	searchDirs := hfSearchDirs(modelCacheDir)
+	for i := range models {
+		repoID, ok := catalogHFRepos[models[i].ID]
+		if ok && isHFModelCached(repoID, searchDirs) {
+			models[i].Cached = true
+		}
+	}
+	return models
+}
+
+func hfSearchDirs(modelCacheDir string) []string {
+	var dirs []string
+	add := func(d string) {
+		if strings.TrimSpace(d) != "" {
+			dirs = append(dirs, filepath.Clean(d))
+		}
+	}
+	if modelCacheDir != "" {
+		add(filepath.Join(modelCacheDir, "hub"))
+		add(modelCacheDir)
+		return dirs
+	}
+	if v := os.Getenv("HF_HUB_CACHE"); v != "" {
+		add(v)
+	}
+	if v := os.Getenv("HF_HOME"); v != "" {
+		add(filepath.Join(v, "hub"))
+		add(v)
+	}
+	if len(dirs) == 0 {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			add(filepath.Join(home, ".cache", "huggingface", "hub"))
+		}
+	}
+	return dirs
+}
+
+func isHFModelCached(repoID string, searchDirs []string) bool {
+	repoFolder := "models--" + strings.ReplaceAll(strings.TrimSuffix(repoID, "/"), "/", "--")
+	weightNames := []string{
+		"open_clip_pytorch_model.bin",
+		"open_clip_model.safetensors",
+		"pytorch_model.bin",
+		"model.safetensors",
+	}
+	for _, root := range searchDirs {
+		snapsDir := filepath.Join(root, repoFolder, "snapshots")
+		entries, err := os.ReadDir(snapsDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			for _, wName := range weightNames {
+				info, err := os.Stat(filepath.Join(snapsDir, e.Name(), wName))
+				if err == nil && !info.IsDir() && info.Size() > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // ModelDownloadProgress reports real-time progress while bootstrapping, downloading,
