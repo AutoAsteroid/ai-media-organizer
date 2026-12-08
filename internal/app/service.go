@@ -858,6 +858,102 @@ func (s *Service) UndoBatch(workspaceID, batchID string) (fsops.UndoSummary, err
 	return res, err
 }
 
+// DiscoverCategories runs Mode C vector clustering and label suggestion on
+// embedded workspace media without creating folders until user confirmation.
+func (s *Service) DiscoverCategories(workspaceID string, req AutoDiscoverRequest) (AutoDiscoverPreviewDTO, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return AutoDiscoverPreviewDTO{}, err
+	}
+
+	s.mu.Lock()
+	cl := s.clusterLabeler
+	s.mu.Unlock()
+	if cl == nil {
+		if _, err := s.EnsureSidecarStarted(); err != nil {
+			return AutoDiscoverPreviewDTO{}, err
+		}
+		s.mu.Lock()
+		cl = s.clusterLabeler
+		s.mu.Unlock()
+	}
+	if cl == nil {
+		return AutoDiscoverPreviewDTO{}, ai.ErrSidecarDepsMissing
+	}
+
+	preview, err := classifier.DiscoverClusters(s.bgCtx(), s.repo, cl, ws, classifier.AutoDiscoverOptions{
+		Method:         req.Method,
+		NClusters:      req.NClusters,
+		MinClusterSize: req.MinClusterSize,
+		OnlyUnassigned: req.OnlyUnassigned,
+		VLMEnabled:     req.VLMEnabled,
+		VLMEndpoint:    req.VLMEndpoint,
+		VLMModel:       req.VLMModel,
+	})
+	if err != nil {
+		return AutoDiscoverPreviewDTO{}, err
+	}
+
+	items, err := s.repo.ListMediaItems(s.bgCtx(), db.MediaFilter{WorkspaceID: workspaceID})
+	if err != nil {
+		return AutoDiscoverPreviewDTO{}, err
+	}
+	thumbByID := make(map[string]string, len(items))
+	for _, it := range items {
+		thumbByID[it.ID] = ThumbURL(workspaceID, it.ThumbPath)
+	}
+
+	out := AutoDiscoverPreviewDTO{
+		TotalEmbedded: preview.TotalEmbedded,
+		NoiseMediaIDs: preview.NoiseMediaIDs,
+		Clusters:      make([]ClusterDraftDTO, 0, len(preview.Clusters)),
+	}
+	for _, c := range preview.Clusters {
+		thumbs := make([]string, 0, len(c.SampleMediaIDs))
+		for _, mid := range c.SampleMediaIDs {
+			if u := thumbByID[mid]; u != "" {
+				thumbs = append(thumbs, u)
+			}
+		}
+		out.Clusters = append(out.Clusters, ClusterDraftDTO{
+			ClusterID:       c.ClusterID,
+			SuggestedName:   c.SuggestedName,
+			Candidates:      c.Candidates,
+			ItemCount:       c.ItemCount,
+			SampleMediaIDs:  c.SampleMediaIDs,
+			SampleThumbURLs: thumbs,
+			MediaIDs:        c.MediaIDs,
+			Centroid:        c.Centroid,
+		})
+	}
+	return out, nil
+}
+
+// ApplyDiscoveredCategories persists user-reviewed/merged Mode C clusters as
+// virtual folders and assignments, returning the updated WorkspaceViewDTO.
+func (s *Service) ApplyDiscoveredCategories(req ApplyAutoDiscoverRequest) (WorkspaceViewDTO, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), req.WorkspaceID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	drafts := make([]classifier.ClusterDraft, 0, len(req.Clusters))
+	for _, c := range req.Clusters {
+		drafts = append(drafts, clusterDraftToModel(c))
+	}
+
+	s.mu.Lock()
+	emb := s.embedder
+	s.mu.Unlock()
+
+	if _, err := classifier.ApplyDiscoveredClusters(
+		s.bgCtx(), s.repo, emb, ws, drafts, req.NoiseMediaIDs, req.ReplaceExisting,
+	); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	s.invalidateSession(ws.ID)
+	return s.GetWorkspaceView(ws.ID)
+}
+
 func (s *Service) getSession(workspaceID string) (*classifier.Session, db.Workspace, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {

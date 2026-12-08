@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
 )
@@ -155,6 +156,56 @@ type WorkspaceViewDTO struct {
 	Items      []OrganizerItemDTO `json:"items"`
 	BySource   map[string]int     `json:"by_source"`
 	TotalItems int                `json:"total_items"`
+}
+
+// AutoDiscoverRequest configures Mode C clustering and auto-naming from the UI.
+type AutoDiscoverRequest struct {
+	Method         string `json:"method"`
+	NClusters      int    `json:"n_clusters"`
+	MinClusterSize int    `json:"min_cluster_size"`
+	OnlyUnassigned bool   `json:"only_unassigned"`
+	VLMEnabled     bool   `json:"vlm_enabled"`
+	VLMEndpoint    string `json:"vlm_endpoint"`
+	VLMModel       string `json:"vlm_model"`
+}
+
+// ClusterDraftDTO extends classifier.ClusterDraft with UI thumbnail URLs for preview.
+type ClusterDraftDTO struct {
+	ClusterID       string               `json:"cluster_id"`
+	SuggestedName   string               `json:"suggested_name"`
+	Candidates      []ai.LabelSuggestion `json:"candidates"`
+	ItemCount       int                  `json:"item_count"`
+	SampleMediaIDs  []string             `json:"sample_media_ids"`
+	SampleThumbURLs []string             `json:"sample_thumb_urls"`
+	MediaIDs        []string             `json:"media_ids"`
+	Centroid        []float32            `json:"centroid"`
+}
+
+// AutoDiscoverPreviewDTO returns Mode C cluster drafts for user editing before creation.
+type AutoDiscoverPreviewDTO struct {
+	TotalEmbedded int               `json:"total_embedded"`
+	NoiseMediaIDs []string          `json:"noise_media_ids"`
+	Clusters      []ClusterDraftDTO `json:"clusters"`
+}
+
+// ApplyAutoDiscoverRequest creates/merges user-edited Mode C folders and assignments.
+type ApplyAutoDiscoverRequest struct {
+	WorkspaceID     string            `json:"workspace_id"`
+	Clusters        []ClusterDraftDTO `json:"clusters"`
+	NoiseMediaIDs   []string          `json:"noise_media_ids"`
+	ReplaceExisting bool              `json:"replace_existing"`
+}
+
+func clusterDraftToModel(d ClusterDraftDTO) classifier.ClusterDraft {
+	return classifier.ClusterDraft{
+		ClusterID:      d.ClusterID,
+		SuggestedName:  d.SuggestedName,
+		Candidates:     d.Candidates,
+		ItemCount:      d.ItemCount,
+		SampleMediaIDs: d.SampleMediaIDs,
+		MediaIDs:       d.MediaIDs,
+		Centroid:       d.Centroid,
+	}
 }
 
 func workspaceToDTO(w db.Workspace) WorkspaceDTO {

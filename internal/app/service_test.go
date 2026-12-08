@@ -70,6 +70,19 @@ func (s *stubAI) EnsureModel(ctx context.Context, modelID string, allowDownload 
 	return nil
 }
 
+func (s *stubAI) Cluster(ctx context.Context, req ai.ClusterRequest) (ai.ClusterResponse, error) {
+	labels := make([]int, len(req.Vectors))
+	return ai.ClusterResponse{
+		Labels:                labels,
+		Centroids:             map[string][]float32{"0": {1, 0, 0}},
+		RepresentativeIndices: map[string][]int{"0": {0}},
+	}, nil
+}
+
+func (s *stubAI) SuggestLabels(ctx context.Context, req ai.LabelRequest) ([]ai.LabelSuggestion, error) {
+	return []ai.LabelSuggestion{{Label: "Beaches", Score: 0.95, Source: "clip_vocab"}}, nil
+}
+
 func TestThumbnailHandlerAndTraversalGuard(t *testing.T) {
 	base := t.TempDir()
 	wsDir := filepath.Join(base, "ws1")
@@ -130,10 +143,11 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	stub := &stubAI{}
 	var events []string
 	svc := app.NewService(app.ServiceConfig{
-		Store:        store,
-		ThumbBaseDir: thumbs,
-		Embedder:     stub,
-		ModelManager: stub,
+		Store:          store,
+		ThumbBaseDir:   thumbs,
+		Embedder:       stub,
+		ModelManager:   stub,
+		ClusterLabeler: stub,
 		Emitter: func(ev string, _ any) {
 			events = append(events, ev)
 		},
@@ -194,5 +208,18 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	}
 	if _, err := os.Stat(imgPath); err != nil {
 		t.Fatal("expected beach.png restored on Undo")
+	}
+
+	// Mode C Auto-Discover -> Apply -> assigns beach.png into Beaches/.
+	preview, err := svc.DiscoverCategories(ws.ID, app.AutoDiscoverRequest{Method: "kmeans", NClusters: 2})
+	if err != nil || len(preview.Clusters) != 1 || preview.Clusters[0].SuggestedName != "Beaches" {
+		t.Fatalf("DiscoverCategories: %+v err=%v", preview, err)
+	}
+	modeCView, err := svc.ApplyDiscoveredCategories(app.ApplyAutoDiscoverRequest{
+		WorkspaceID: ws.ID,
+		Clusters:    preview.Clusters,
+	})
+	if err != nil || len(modeCView.Items) != 1 || modeCView.Items[0].ProposedRelPath != "Beaches/beach.png" {
+		t.Fatalf("ApplyDiscoveredCategories: %+v err=%v", modeCView.Items, err)
 	}
 }
