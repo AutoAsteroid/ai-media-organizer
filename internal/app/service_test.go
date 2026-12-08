@@ -158,7 +158,10 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		t.Fatalf("ScanWorkspace: %+v err=%v", scanRes, err)
 	}
 
-	// Without user consent, EmbedWorkspace returns ErrConsentRequired.
+	// Without user consent, BootstrapSidecar and EmbedWorkspace return ErrConsentRequired.
+	if _, err := svc.BootstrapSidecar(false); !errors.Is(err, ai.ErrConsentRequired) {
+		t.Fatalf("expected BootstrapSidecar ErrConsentRequired, got %v", err)
+	}
 	if _, err := svc.EmbedWorkspace(ws.ID, "ViT-B-32", false); !errors.Is(err, ai.ErrConsentRequired) {
 		t.Fatalf("expected ErrConsentRequired, got %v", err)
 	}

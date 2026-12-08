@@ -22,6 +22,7 @@ import type {
 interface WailsServiceBinding {
   PickDirectory(title: string): Promise<string>;
   EnsureSidecarStarted(): Promise<SidecarStatus>;
+  BootstrapSidecar(allowInstall: boolean): Promise<SidecarStatus>;
   GetSystemHealth(): Promise<SystemHealth>;
   EnsureModel(modelID: string, allowDownload: boolean): Promise<void>;
   GetModelDownloadStatus(): Promise<ModelDownloadProgress>;

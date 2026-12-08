@@ -80,14 +80,10 @@ func main() {
 }
 
 func resolveSidecarDir() string {
-	if info, err := os.Stat("sidecar"); err == nil && info.IsDir() {
+	// Prefer a local dev sidecar/.venv when running inside a configured repo checkout;
+	// otherwise use the OS user cache directory where embedded files are extracted.
+	if info, err := os.Stat(filepath.Join("sidecar", ".venv")); err == nil && info.IsDir() {
 		return "sidecar"
 	}
-	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), "sidecar")
-		if info, err := os.Stat(cand); err == nil && info.IsDir() {
-			return cand
-		}
-	}
-	return "sidecar"
+	return ai.ManagedSidecarDir()
 }

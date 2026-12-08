@@ -84,15 +84,24 @@ export function ModelConsentModal({
         </div>
 
         {!health.sidecar_available && (
-          <div className="mb-4 rounded-lg border border-amber-700/60 bg-amber-950/40 p-3.5 text-xs text-amber-200">
-            <div className="mb-1 flex items-center gap-1.5 font-semibold text-amber-300">
-              <Terminal className="h-4 w-4" /> Python Sidecar Not Ready
+          <div className="mb-4 rounded-lg border border-indigo-700/60 bg-indigo-950/30 p-3.5 text-xs text-indigo-100">
+            <div className="mb-1 flex items-center gap-1.5 font-semibold text-indigo-300">
+              <Download className="h-4 w-4" /> One-Click Local AI Setup Ready
             </div>
-            {health.sidecar_error && <p className="mb-2 text-amber-300/90">{health.sidecar_error}</p>}
+            <p className="text-slate-300">
+              Click below to automatically download the standalone <code className="text-indigo-300">uv</code> Python runtime, install AI dependencies (auto-detecting NVIDIA CUDA / Apple Silicon), and fetch your selected model—no terminal required.
+            </p>
             {health.setup_guide && (
-              <pre className="overflow-x-auto rounded bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300">
-                {health.setup_guide}
-              </pre>
+              <details className="mt-2">
+                <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
+                  <span className="inline-flex items-center gap-1">
+                    <Terminal className="h-3 w-3" /> Advanced: Manual CLI setup details
+                  </span>
+                </summary>
+                <pre className="mt-2 overflow-x-auto rounded bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300">
+                  {health.setup_guide}
+                </pre>
+              </details>
             )}
           </div>
         )}
@@ -179,14 +188,18 @@ export function ModelConsentModal({
           <button onClick={onClose} className="rounded-lg px-4 py-2 text-sm text-slate-300 hover:bg-slate-800">
             Close
           </button>
-          {selected && !selected.cached && !selected.loaded ? (
+          {selected && (!health.sidecar_available || (!selected.cached && !selected.loaded)) ? (
             <button
-              disabled={downloading || !health.sidecar_available}
+              disabled={downloading}
               onClick={() => handleLoadOrDownload(true)}
               className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
-              {downloading ? "Downloading..." : `I Consent — Download & Load (~${selected.approx_size_mb} MB)`}
+              {downloading
+                ? "Setting up AI..."
+                : !health.sidecar_available
+                  ? `I Consent — Auto-Setup AI & Download (~${selected.approx_size_mb} MB)`
+                  : `I Consent — Download & Load (~${selected.approx_size_mb} MB)`}
             </button>
           ) : (
             <button

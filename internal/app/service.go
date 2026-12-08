@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type Service struct {
 	store        *db.Store
 	repo         *repo.Repo
 	thumbBaseDir string
+	sidecarCfg   ai.SidecarConfig
 	sidecarMgr   *ai.SidecarManager
 	emit         EventEmitter
 	pickDir      DirPickerFn
@@ -36,6 +38,7 @@ type Service struct {
 	mu             sync.Mutex
 	embedder       ai.Embedder
 	modelManager   ai.ModelManager
+	clusterLabeler ai.ClusterLabeler
 	sidecarErr     string
 	sessions       map[string]*classifier.Session
 	videoKeyframes map[string]map[string][]string
@@ -43,13 +46,14 @@ type Service struct {
 
 // ServiceConfig configures Service dependencies.
 type ServiceConfig struct {
-	Store        *db.Store
-	ThumbBaseDir string
-	SidecarCfg   ai.SidecarConfig
-	Emitter      EventEmitter
-	DirPicker    DirPickerFn
-	Embedder     ai.Embedder     // Optional override for testing
-	ModelManager ai.ModelManager // Optional override for testing
+	Store          *db.Store
+	ThumbBaseDir   string
+	SidecarCfg     ai.SidecarConfig
+	Emitter        EventEmitter
+	DirPicker      DirPickerFn
+	Embedder       ai.Embedder       // Optional override for testing
+	ModelManager   ai.ModelManager   // Optional override for testing
+	ClusterLabeler ai.ClusterLabeler // Optional override for testing
 }
 
 // NewService constructs a Service backed by cfg.Store.
@@ -57,6 +61,10 @@ func NewService(cfg ServiceConfig) *Service {
 	thumbDir := cfg.ThumbBaseDir
 	if thumbDir == "" {
 		thumbDir = DefaultThumbBaseDir()
+	}
+	scCfg := cfg.SidecarCfg
+	if scCfg.SidecarDir == "" {
+		scCfg = ai.DefaultSidecarConfig("")
 	}
 	emit := cfg.Emitter
 	if emit == nil {
@@ -66,11 +74,13 @@ func NewService(cfg ServiceConfig) *Service {
 		store:          cfg.Store,
 		repo:           repo.New(cfg.Store),
 		thumbBaseDir:   thumbDir,
-		sidecarMgr:     ai.NewSidecarManager(cfg.SidecarCfg),
+		sidecarCfg:     scCfg,
+		sidecarMgr:     ai.NewSidecarManager(scCfg),
 		emit:           emit,
 		pickDir:        cfg.DirPicker,
 		embedder:       cfg.Embedder,
 		modelManager:   cfg.ModelManager,
+		clusterLabeler: cfg.ClusterLabeler,
 		sessions:       make(map[string]*classifier.Session),
 		videoKeyframes: make(map[string]map[string][]string),
 	}
@@ -142,11 +152,23 @@ func (s *Service) EnsureSidecarStarted() (ai.SidecarStatus, error) {
 	} else {
 		s.embedder = client
 		s.modelManager = client
+		s.clusterLabeler = client
 		s.sidecarErr = ""
 	}
 	s.mu.Unlock()
 	s.emit("sidecar:status", st)
 	return st, err
+}
+
+// BootstrapSidecar provisions the standalone uv + Python AI runtime after
+// explicit user consent (allowInstall=true) and starts the FastAPI sidecar.
+func (s *Service) BootstrapSidecar(allowInstall bool) (ai.SidecarStatus, error) {
+	if _, err := ai.BootstrapSidecar(s.bgCtx(), s.sidecarCfg, allowInstall, func(p ai.ModelDownloadProgress) {
+		s.emit("model:download", p)
+	}); err != nil {
+		return ai.SidecarStatus{}, err
+	}
+	return s.EnsureSidecarStarted()
 }
 
 // GetSystemHealth returns ffmpeg availability, sidecar/GPU device status, and
@@ -183,16 +205,25 @@ func (s *Service) GetSystemHealth() SystemHealth {
 	return health
 }
 
-// EnsureModel loads modelID, returning ai.ErrConsentRequired if weights are not cached
-// locally and allowDownload is false. When allowDownload is true, streams live
-// progress events on "model:download" for the UI loading bar.
+// EnsureModel loads modelID, returning ai.ErrConsentRequired if weights (or the
+// AI sidecar runtime) are not installed locally and allowDownload is false. When
+// allowDownload is true, it automatically bootstraps the uv Python runtime if
+// needed and streams live progress events on "model:download".
 func (s *Service) EnsureModel(modelID string, allowDownload bool) error {
 	s.mu.Lock()
 	mgr := s.modelManager
 	s.mu.Unlock()
 	if mgr == nil {
 		if _, err := s.EnsureSidecarStarted(); err != nil {
-			return err
+			if errors.Is(err, ai.ErrSidecarDepsMissing) && allowDownload {
+				if _, bErr := s.BootstrapSidecar(true); bErr != nil {
+					return bErr
+				}
+			} else if errors.Is(err, ai.ErrSidecarDepsMissing) && !allowDownload {
+				return fmt.Errorf("%w: AI sidecar runtime needs one-click setup", ai.ErrConsentRequired)
+			} else {
+				return err
+			}
 		}
 		s.mu.Lock()
 		mgr = s.modelManager
