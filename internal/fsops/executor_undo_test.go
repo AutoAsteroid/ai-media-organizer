@@ -124,6 +124,16 @@ func TestExecuteApplyMoveCopyCompanionsAndUndo(t *testing.T) {
 		t.Fatalf("expected preserved mtime %v, got %v", origMod, infoDst1.ModTime().UTC())
 	}
 
+	// Moved media items must be marked relocated/destination-existing so a subsequent
+	// Dry-Run queues 0 pending operations and 0 fake filename collisions.
+	afterMovePlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeMove})
+	if err != nil {
+		t.Fatalf("PlanApply after move: %v", err)
+	}
+	if afterMovePlan.TotalFiles != 0 || len(afterMovePlan.Collisions) != 0 {
+		t.Fatalf("expected 0 pending files and 0 collisions after Move, got files=%d collisions=%d", afterMovePlan.TotalFiles, len(afterMovePlan.Collisions))
+	}
+
 	// Externally modify IMG_002.jpg at destination before Undo!
 	dst2 := filepath.Join(dst, "Travel", "2022", "IMG_002.jpg")
 	if err := os.WriteFile(dst2, []byte("externally-edited-content"), 0o644); err != nil {
@@ -137,7 +147,11 @@ func TestExecuteApplyMoveCopyCompanionsAndUndo(t *testing.T) {
 	if undoMove.Status != db.BatchStatusPartial || undoMove.SkippedModified != 1 {
 		t.Fatalf("expected partial undo with 1 SkippedModified, got %+v", undoMove)
 	}
-	// p1 and p1XMP should be restored to src; dst2 must remain safely untouched at destination.
+	// p1 and p1XMP should be restored to src (and pending again); dst2 must remain untouched.
+	m1Item, err := r.GetMediaItem(ctx, "m1")
+	if err != nil || m1Item.IsDestinationExisting || m1Item.SourcePath != p1 {
+		t.Fatalf("expected m1 reverted to source path %q and IsDestinationExisting=false, got %+v err=%v", p1, m1Item, err)
+	}
 	if _, err := os.Stat(p1); err != nil {
 		t.Fatal("expected IMG_001.jpg restored to source")
 	}
@@ -146,6 +160,27 @@ func TestExecuteApplyMoveCopyCompanionsAndUndo(t *testing.T) {
 	}
 	if _, err := os.Stat(dst2); err != nil {
 		t.Fatal("externally modified IMG_002.jpg must NOT be overwritten or deleted during Undo")
+	}
+
+	// Verify failed batch operations populate Batch.TopErrors immediately and in ListBatches.
+	_ = os.Remove(p1) // remove p1 on disk between plan and apply so applySingleFile fails
+	failPlan := fsops.DryRunPlan{
+		WorkspaceID: ws.ID,
+		Mode:        db.ApplyModeMove,
+		Operations: []fsops.PlannedOp{
+			{MediaID: "m1", SrcPath: p1, DstPath: filepath.Join(dst, "Travel", "2022", "IMG_001.jpg"), ExpectedXXHash: h1},
+		},
+	}
+	failRes, err := fsops.ExecuteApply(ctx, r, failPlan, nil)
+	if err != nil {
+		t.Fatalf("ExecuteApply missing source: %v", err)
+	}
+	if failRes.Failed != 1 || len(failRes.Batch.TopErrors) != 1 || failRes.Batch.TopErrors[0].Count != 1 {
+		t.Fatalf("expected 1 failed op and 1 TopError, got %+v", failRes)
+	}
+	listedBatches, err := r.ListBatches(ctx, ws.ID)
+	if err != nil || len(listedBatches) == 0 || len(listedBatches[0].TopErrors) == 0 {
+		t.Fatalf("expected TopErrors persisted in ListBatches, got %+v err=%v", listedBatches, err)
 	}
 }
 

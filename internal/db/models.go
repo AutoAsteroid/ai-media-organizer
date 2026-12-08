@@ -263,6 +263,12 @@ type AssignmentFilter struct {
 	OnlySeeds   bool
 }
 
+// BatchErrorSummary aggregates distinct operation errors within a batch for UI diagnosis.
+type BatchErrorSummary struct {
+	Message string `json:"message"`
+	Count   int    `json:"count"`
+}
+
 // ApplyBatch tracks a single Apply, Quarantine, or Purge execution for Undo.
 type ApplyBatch struct {
 	ID           string
@@ -275,6 +281,7 @@ type ApplyBatch struct {
 	FailedOps    int
 	CreatedAt    time.Time
 	UndoneAt     *time.Time
+	TopErrors    []BatchErrorSummary `json:"top_errors,omitempty"`
 }
 
 // OperationLog records an individual filesystem operation inside an ApplyBatch.

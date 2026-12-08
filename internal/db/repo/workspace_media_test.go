@@ -156,4 +156,29 @@ func TestMediaItemsAndEmbeddings(t *testing.T) {
 			t.Fatalf("vector mismatch at %d: got %v want %v", i, activeEmbs[0].Vector[i], vec[i])
 		}
 	}
+
+	// Relocating m1 clears any stale row sharing the target path and toggles is_destination_existing.
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{
+			ID:                    "stale",
+			WorkspaceID:           ws.ID,
+			SourcePath:            "/dst/Travel/moved.jpg",
+			Filename:              "moved.jpg",
+			Extension:             ".jpg",
+			MediaType:             db.MediaTypeImage,
+			IsDestinationExisting: true,
+			SizeBytes:             100,
+			XXHash64:              "stalehash",
+			FileModifiedAt:        exifAt,
+		},
+	}); err != nil {
+		t.Fatalf("insert stale row: %v", err)
+	}
+	if err := r.RelocateMovedMedia(ctx, "m1", "/dst/Travel/moved.jpg", true); err != nil {
+		t.Fatalf("RelocateMovedMedia: %v", err)
+	}
+	relocated, err := r.GetMediaItem(ctx, "m1")
+	if err != nil || !relocated.IsDestinationExisting || relocated.SourcePath != "/dst/Travel/moved.jpg" || relocated.Filename != "moved.jpg" {
+		t.Fatalf("unexpected relocated item: %+v err=%v", relocated, err)
+	}
 }

@@ -59,18 +59,31 @@ type PlannedOp struct {
 	Companions       []PlannedCompanion `json:"companions,omitempty"`
 }
 
+// MissingSourceInfo records a pending source item whose file no longer exists
+// or cannot be accessed on disk during Dry-Run planning.
+type MissingSourceInfo struct {
+	MediaID    string `json:"media_id"`
+	Filename   string `json:"filename"`
+	SourcePath string `json:"source_path"`
+	Error      string `json:"error"`
+}
+
 // DryRunPlan previews all disk changes, collisions, and folder summaries before Apply.
 type DryRunPlan struct {
-	WorkspaceID      string                       `json:"workspace_id"`
-	Mode             db.ApplyMode                 `json:"mode"`
-	DestinationPath  string                       `json:"destination_path"`
-	TotalFiles       int                          `json:"total_files"`
-	TotalCompanions  int                          `json:"total_companions"`
-	TotalBytes       int64                        `json:"total_bytes"`
-	CrossVolumeCount int                          `json:"cross_volume_count"`
-	ByFolder         map[string]FolderPlanSummary `json:"by_folder"`
-	Collisions       []CollisionInfo              `json:"collisions,omitempty"`
-	Operations       []PlannedOp                  `json:"operations"`
+	WorkspaceID           string                       `json:"workspace_id"`
+	Mode                  db.ApplyMode                 `json:"mode"`
+	DestinationPath       string                       `json:"destination_path"`
+	TotalFiles            int                          `json:"total_files"`
+	TotalCompanions       int                          `json:"total_companions"`
+	TotalBytes            int64                        `json:"total_bytes"`
+	CrossVolumeCount      int                          `json:"cross_volume_count"`
+	ReviewCount           int                          `json:"review_count"`
+	EmbeddedCount         int                          `json:"embedded_count"`
+	AllReviewUnclassified bool                         `json:"all_review_unclassified"`
+	ByFolder              map[string]FolderPlanSummary `json:"by_folder"`
+	Collisions            []CollisionInfo              `json:"collisions,omitempty"`
+	MissingSources        []MissingSourceInfo          `json:"missing_sources,omitempty"`
+	Operations            []PlannedOp                  `json:"operations"`
 }
 
 // QuarantinePlan previews duplicate files scheduled to move into _Duplicates/.
@@ -118,8 +131,12 @@ func PlanApply(
 	}
 	folderPaths := classifier.BuildFolderPaths(folders)
 	folderByID := make(map[string]db.Folder, len(folders))
+	hasNonSystemFolders := false
 	for _, f := range folders {
 		folderByID[f.ID] = f
+		if !f.IsSystem {
+			hasNonSystemFolders = true
+		}
 	}
 
 	isDest := false
@@ -130,6 +147,21 @@ func PlanApply(
 	})
 	if err != nil {
 		return DryRunPlan{}, fmt.Errorf("fsops: list active media: %w", err)
+	}
+
+	embs, err := r.ListWorkspaceEmbeddings(ctx, ws.ID)
+	if err != nil {
+		return DryRunPlan{}, fmt.Errorf("fsops: list workspace embeddings: %w", err)
+	}
+	hasEmb := make(map[string]bool, len(embs))
+	for _, e := range embs {
+		hasEmb[e.MediaID] = true
+	}
+	embeddedPendingCount := 0
+	for _, it := range items {
+		if hasEmb[it.ID] {
+			embeddedPendingCount++
+		}
 	}
 
 	assigns, err := r.ListAssignments(ctx, db.AssignmentFilter{WorkspaceID: ws.ID})
@@ -150,6 +182,7 @@ func PlanApply(
 		WorkspaceID:     ws.ID,
 		Mode:            mode,
 		DestinationPath: absDest,
+		EmbeddedCount:   embeddedPendingCount,
 		ByFolder:        make(map[string]FolderPlanSummary),
 	}
 	reserved := make(map[string]struct{})
@@ -170,6 +203,19 @@ func PlanApply(
 			}
 		}
 		if relPath == "" {
+			continue
+		}
+
+		// Verify src_path exists on disk during Dry-Run so moved or externally
+		// deleted files are flagged cleanly instead of causing fake collisions or
+		// batch failures on Apply.
+		if _, statErr := os.Stat(it.SourcePath); statErr != nil {
+			plan.MissingSources = append(plan.MissingSources, MissingSourceInfo{
+				MediaID:    it.ID,
+				Filename:   it.Filename,
+				SourcePath: it.SourcePath,
+				Error:      statErr.Error(),
+			})
 			continue
 		}
 
@@ -246,12 +292,19 @@ func PlanApply(
 		plan.Operations = append(plan.Operations, op)
 		plan.TotalFiles++
 		plan.TotalBytes += it.SizeBytes
+		if a.Source == db.SourceReview {
+			plan.ReviewCount++
+		}
 
 		fsSummary := plan.ByFolder[relFolder]
 		fsSummary.RelFolder = relFolder
 		fsSummary.FileCount++
 		fsSummary.TotalBytes += it.SizeBytes
 		plan.ByFolder[relFolder] = fsSummary
+	}
+
+	if plan.TotalFiles > 0 && plan.ReviewCount == plan.TotalFiles && (plan.EmbeddedCount == 0 || !hasNonSystemFolders) {
+		plan.AllReviewUnclassified = true
 	}
 
 	return plan, nil

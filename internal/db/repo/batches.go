@@ -35,17 +35,26 @@ func (r *Repo) CreateBatch(ctx context.Context, b db.ApplyBatch) (db.ApplyBatch,
 	return b, nil
 }
 
-// GetBatch fetches a single apply batch by ID.
+// GetBatch fetches a single apply batch by ID, including its top distinct error summaries.
 func (r *Repo) GetBatch(ctx context.Context, batchID string) (db.ApplyBatch, error) {
 	row := r.sql.QueryRowContext(ctx, `
 		SELECT id, workspace_id, batch_type, apply_mode, status,
 		       total_ops, succeeded_ops, failed_ops, created_at, undone_at
 		FROM apply_batches WHERE id = ?`, batchID)
-	return scanBatch(row)
+	b, err := scanBatch(row)
+	if err != nil {
+		return db.ApplyBatch{}, err
+	}
+	errsByBatch, err := r.listTopErrors(ctx, "batch_id", batchID)
+	if err != nil {
+		return db.ApplyBatch{}, err
+	}
+	b.TopErrors = errsByBatch[b.ID]
+	return b, nil
 }
 
 // ListBatches returns all batches for a workspace ordered newest first so the UI
-// can display a multi-batch Undo stack.
+// can display a multi-batch Undo stack alongside top distinct operation errors.
 func (r *Repo) ListBatches(ctx context.Context, workspaceID string) ([]db.ApplyBatch, error) {
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT id, workspace_id, batch_type, apply_mode, status,
@@ -65,6 +74,48 @@ func (r *Repo) ListBatches(ctx context.Context, workspaceID string) ([]db.ApplyB
 			return nil, err
 		}
 		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	errsByBatch, err := r.listTopErrors(ctx, "workspace_id", workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].TopErrors = errsByBatch[out[i].ID]
+	}
+	return out, nil
+}
+
+const maxTopBatchErrors = 5
+
+func (r *Repo) listTopErrors(ctx context.Context, filterCol, filterVal string) (map[string][]db.BatchErrorSummary, error) {
+	rows, err := r.sql.QueryContext(ctx, fmt.Sprintf(`
+		SELECT batch_id, error_message, COUNT(*) AS cnt
+		FROM operations_log
+		WHERE %s = ?
+		  AND status IN ('failed', 'skipped_missing', 'skipped_modified', 'skipped_conflict')
+		  AND error_message IS NOT NULL
+		  AND error_message != ''
+		GROUP BY batch_id, error_message
+		ORDER BY cnt DESC, error_message ASC`, filterCol), filterVal)
+	if err != nil {
+		return nil, fmt.Errorf("repo: summarize batch errors: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]db.BatchErrorSummary)
+	for rows.Next() {
+		var batchID, msg string
+		var cnt int
+		if err := rows.Scan(&batchID, &msg, &cnt); err != nil {
+			return nil, err
+		}
+		if len(out[batchID]) < maxTopBatchErrors {
+			out[batchID] = append(out[batchID], db.BatchErrorSummary{Message: msg, Count: cnt})
+		}
 	}
 	return out, rows.Err()
 }

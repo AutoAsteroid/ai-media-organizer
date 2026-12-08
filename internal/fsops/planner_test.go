@@ -101,3 +101,63 @@ func TestPlanApplyCollisionsAndCompanions(t *testing.T) {
 		t.Fatalf("expected companion photo (2).aae, got %s", plan.Operations[1].Companions[0].DstPath)
 	}
 }
+
+func TestPlanApplyFlagsMissingSourcesAndAllReviewGuardrail(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	presentPath := filepath.Join(src, "present.jpg")
+	missingPath := filepath.Join(src, "missing.jpg")
+	if err := os.WriteFile(presentPath, []byte("present-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("PlanGuardrail", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := r.EnsureReviewFolder(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "p1", WorkspaceID: ws.ID, SourcePath: presentPath, Filename: "present.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 13, XXHash64: "h1", FileModifiedAt: now},
+		{ID: "m1", WorkspaceID: ws.ID, SourcePath: missingPath, Filename: "missing.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 13, XXHash64: "h2", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "p1", WorkspaceID: ws.ID, FolderID: &review.ID, Source: db.SourceReview, ProposedRelPath: "_Review/present.jpg"},
+		{MediaID: "m1", WorkspaceID: ws.ID, FolderID: &review.ID, Source: db.SourceReview, ProposedRelPath: "_Review/missing.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeMove})
+	if err != nil {
+		t.Fatalf("PlanApply: %v", err)
+	}
+	if plan.TotalFiles != 1 || len(plan.Operations) != 1 || plan.Operations[0].MediaID != "p1" {
+		t.Fatalf("expected only existing present.jpg planned, got %+v", plan.Operations)
+	}
+	if len(plan.MissingSources) != 1 || plan.MissingSources[0].MediaID != "m1" {
+		t.Fatalf("expected 1 MissingSources entry for missing.jpg, got %+v", plan.MissingSources)
+	}
+	if !plan.AllReviewUnclassified || plan.ReviewCount != 1 || plan.EmbeddedCount != 0 {
+		t.Fatalf("expected AllReviewUnclassified=true with 0 embeddings, got %+v", plan)
+	}
+}

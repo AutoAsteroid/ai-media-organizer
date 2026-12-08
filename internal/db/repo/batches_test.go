@@ -64,9 +64,12 @@ func TestBatchesAndCompanionOperationLogs(t *testing.T) {
 	if err != nil || gotBatch.Status != db.BatchStatusPartial || gotBatch.UndoneAt == nil {
 		t.Fatalf("unexpected batch after update: %+v err=%v", gotBatch, err)
 	}
+	if len(gotBatch.TopErrors) != 1 || gotBatch.TopErrors[0].Message != "companion missing" || gotBatch.TopErrors[0].Count != 1 {
+		t.Fatalf("expected TopErrors populated on GetBatch, got %+v", gotBatch.TopErrors)
+	}
 
 	batches, err := r.ListBatches(ctx, ws.ID)
-	if err != nil || len(batches) != 1 {
+	if err != nil || len(batches) != 1 || len(batches[0].TopErrors) != 1 {
 		t.Fatalf("unexpected ListBatches: %+v err=%v", batches, err)
 	}
 }

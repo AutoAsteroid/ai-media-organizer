@@ -178,8 +178,13 @@ func revertSingleOp(ctx context.Context, r *repo.Repo, op db.OperationLog) (db.O
 		if err := moveFilePreserveMtime(op.DstPath, op.SrcPath, op.ExpectedXXHash); err != nil {
 			return db.OpStatusFailed, err.Error()
 		}
-		if op.OpType == db.OpQuarantineDup && op.MediaID != nil && !op.IsCompanion {
-			_ = r.UpdateMediaStatus(ctx, *op.MediaID, db.MediaStatusActive)
+		if op.MediaID != nil && !op.IsCompanion {
+			switch op.OpType {
+			case db.OpQuarantineDup:
+				_ = r.UpdateMediaStatus(ctx, *op.MediaID, db.MediaStatusActive)
+			case db.OpMove:
+				_ = r.RelocateMovedMedia(ctx, *op.MediaID, op.SrcPath, false)
+			}
 		}
 		return db.OpStatusUndone, ""
 

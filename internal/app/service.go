@@ -893,9 +893,11 @@ func (s *Service) ExecuteApply(workspaceID, mode string, skipReview bool) (fsops
 	if err != nil {
 		return fsops.BatchResult{}, err
 	}
-	return fsops.ExecuteApply(s.bgCtx(), s.repo, plan, func(p fsops.ExecProgress) {
+	res, err := fsops.ExecuteApply(s.bgCtx(), s.repo, plan, func(p fsops.ExecProgress) {
 		s.emit("apply:progress", p)
 	})
+	s.invalidateSession(workspaceID)
+	return res, err
 }
 
 // ListBatches lists Apply/Quarantine/Purge batches for the multi-batch Undo drawer.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -158,6 +159,37 @@ func (r *Repo) UpdateMediaStatus(ctx context.Context, id string, status db.Media
 		return fmt.Errorf("repo: update media status: %w", err)
 	}
 	return requireOneRow(res)
+}
+
+// RelocateMovedMedia updates source_path, filename, and is_destination_existing
+// after a disk Move (or Undo of a Move) so moved files leave the pending Apply queue
+// while remaining tracked as destination library items.
+func (r *Repo) RelocateMovedMedia(ctx context.Context, mediaID, newPath string, isDestExisting bool) error {
+	now := formatTime(time.Now().UTC())
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		var wsID string
+		if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM media_items WHERE id = ?`, mediaID).Scan(&wsID); err != nil {
+			return mapErrNotFound(err)
+		}
+		// Remove any stale row at the target path so the path update cannot fail
+		// on UNIQUE(workspace_id, source_path).
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM media_items WHERE workspace_id = ? AND source_path = ? AND id != ?`,
+			wsID, newPath, mediaID,
+		); err != nil {
+			return fmt.Errorf("repo: clear stale media at target path: %w", err)
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE media_items
+			SET source_path = ?, filename = ?, is_destination_existing = ?, status = ?, updated_at = ?
+			WHERE id = ?`,
+			newPath, filepath.Base(newPath), boolToInt(isDestExisting), string(db.MediaStatusActive), now, mediaID,
+		)
+		if err != nil {
+			return fmt.Errorf("repo: relocate media item: %w", err)
+		}
+		return requireOneRow(res)
+	})
 }
 
 // DeleteMediaItem removes a media item and cascades to embeddings, duplicates, and assignments.

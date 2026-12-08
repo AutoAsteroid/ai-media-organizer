@@ -152,6 +152,10 @@ func executePlannedOps(
 
 		if batchType == db.BatchTypeQuarantine {
 			_ = r.UpdateMediaStatus(ctx, op.MediaID, db.MediaStatusQuarantined)
+		} else if batchType == db.BatchTypeApply && fileOpType == db.OpMove {
+			// Update moved item's path and mark it as destination-existing so it
+			// leaves the pending Apply queue while staying indexed for dedup & Undo.
+			_ = r.RelocateMovedMedia(ctx, op.MediaID, op.DstPath, true)
 		}
 
 		// Move or copy companion sidecar files (.xmp, .aae) right after their parent.
@@ -206,12 +210,40 @@ func executePlannedOps(
 	batch.TotalOps = totalLogged
 	batch.SucceededOps = res.Succeeded
 	batch.FailedOps = res.Failed
+	batch.TopErrors = summarizeTopErrors(logs, 5)
 	res.Batch = batch
 
 	if progressFn != nil {
 		progressFn(ExecProgress{Phase: "done", Processed: len(ops), Total: len(ops)})
 	}
 	return res, nil
+}
+
+func summarizeTopErrors(logs []db.OperationLog, limit int) []db.BatchErrorSummary {
+	counts := make(map[string]int)
+	for _, l := range logs {
+		if l.ErrorMessage == "" {
+			continue
+		}
+		counts[l.ErrorMessage]++
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	out := make([]db.BatchErrorSummary, 0, len(counts))
+	for msg, cnt := range counts {
+		out = append(out, db.BatchErrorSummary{Message: msg, Count: cnt})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Message < out[j].Message
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // PurgeQuarantine permanently deletes files previously moved into _Duplicates/
