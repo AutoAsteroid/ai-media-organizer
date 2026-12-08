@@ -1,0 +1,186 @@
+package repo_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+)
+
+func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
+	ctx := context.Background()
+	_, r := newTestRepo(t)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("Tree", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	// Root folder uniqueness must hold even though parent_id is NULL.
+	root1, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Travel"})
+	if err != nil {
+		t.Fatalf("CreateFolder root1: %v", err)
+	}
+	if _, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Travel"}); err == nil {
+		t.Fatal("expected error for duplicate root folder name with NULL parent_id")
+	}
+
+	root2, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Work"})
+	if err != nil {
+		t.Fatalf("CreateFolder root2: %v", err)
+	}
+
+	// Same child name allowed under different parents, disallowed under the same parent.
+	child1, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, ParentID: &root1.ID, Name: "2026"})
+	if err != nil {
+		t.Fatalf("CreateFolder child1: %v", err)
+	}
+	if child1.Depth != 1 {
+		t.Fatalf("expected auto-computed depth=1, got %d", child1.Depth)
+	}
+	if _, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, ParentID: &root1.ID, Name: "2026"}); err == nil {
+		t.Fatal("expected error for duplicate child folder name under same parent")
+	}
+	if _, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, ParentID: &root2.ID, Name: "2026"}); err != nil {
+		t.Fatalf("expected same child name under different parent to succeed: %v", err)
+	}
+
+	// EnsureReviewFolder is idempotent.
+	rev1, err := r.EnsureReviewFolder(ctx, ws.ID)
+	if err != nil {
+		t.Fatalf("EnsureReviewFolder 1: %v", err)
+	}
+	rev2, err := r.EnsureReviewFolder(ctx, ws.ID)
+	if err != nil || rev1.ID != rev2.ID || !rev1.IsSystem {
+		t.Fatalf("EnsureReviewFolder mismatch: rev1=%+v rev2=%+v err=%v", rev1, rev2, err)
+	}
+
+	if err := r.UpdateFolderVectors(ctx, child1.ID, []float32{0.1, 0.2}, "ViT-B-32", []float32{0.3, 0.4}, 5); err != nil {
+		t.Fatalf("UpdateFolderVectors: %v", err)
+	}
+	updatedChild, err := r.GetFolder(ctx, child1.ID)
+	if err != nil || updatedChild.SeedCount != 5 || len(updatedChild.ImageCentroid) != 2 {
+		t.Fatalf("unexpected updated folder vectors: %+v err=%v", updatedChild, err)
+	}
+
+	rule, err := r.CreateRule(ctx, db.FolderRule{
+		FolderID:         child1.ID,
+		WorkspaceID:      ws.ID,
+		Priority:         10,
+		Enabled:          true,
+		Extensions:       []string{".jpg", ".png"},
+		DateSubfolderFmt: "YYYY/MM",
+	})
+	if err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+	rules, err := r.ListRules(ctx, ws.ID, child1.ID)
+	if err != nil || len(rules) != 1 || len(rules[0].Extensions) != 2 {
+		t.Fatalf("ListRules mismatch: %+v err=%v", rules, err)
+	}
+
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "img1", WorkspaceID: ws.ID, SourcePath: "/src/1.jpg", Filename: "1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 100, XXHash64: "aaaa", FileModifiedAt: now},
+		{ID: "img2", WorkspaceID: ws.ID, SourcePath: "/src/2.jpg", Filename: "2.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 100, XXHash64: "bbbb", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatalf("UpsertMediaItems: %v", err)
+	}
+
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "img1", WorkspaceID: ws.ID, FolderID: &child1.ID, Source: db.SourceManual, Confidence: 1.0, IsSeed: true, IsLocked: true},
+		{MediaID: "img2", WorkspaceID: ws.ID, FolderID: &root1.ID, Source: db.SourceAI, Confidence: 0.6, IsLocked: false},
+	}, false); err != nil {
+		t.Fatalf("UpsertAssignments initial: %v", err)
+	}
+
+	// Re-scoring with respectLocked=true must preserve img1 and update img2.
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "img1", WorkspaceID: ws.ID, FolderID: &rev1.ID, Source: db.SourceReview, Confidence: 0.1},
+		{MediaID: "img2", WorkspaceID: ws.ID, FolderID: &child1.ID, Source: db.SourceRule, MatchedRuleID: &rule.ID, Confidence: 1.0},
+	}, true); err != nil {
+		t.Fatalf("UpsertAssignments respectLocked: %v", err)
+	}
+
+	a1, _ := r.GetAssignment(ctx, "img1")
+	a2, _ := r.GetAssignment(ctx, "img2")
+	if *a1.FolderID != child1.ID || a1.Source != db.SourceManual || !a1.IsLocked {
+		t.Fatalf("locked assignment was overwritten: %+v", a1)
+	}
+	if *a2.FolderID != child1.ID || a2.Source != db.SourceRule {
+		t.Fatalf("unlocked assignment was not updated: %+v", a2)
+	}
+
+	// Deleting parent root1 cascades to child1 and its rule, and sets assignments.folder_id = NULL.
+	if err := r.DeleteFolder(ctx, root1.ID); err != nil {
+		t.Fatalf("DeleteFolder root1: %v", err)
+	}
+	if _, err := r.GetFolder(ctx, child1.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("expected child1 cascaded, got %v", err)
+	}
+	if _, err := r.GetRule(ctx, rule.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("expected rule cascaded, got %v", err)
+	}
+	a1After, err := r.GetAssignment(ctx, "img1")
+	if err != nil || a1After.FolderID != nil {
+		t.Fatalf("expected assignment folder_id set to NULL on folder delete, got %+v err=%v", a1After, err)
+	}
+
+	// Deleting workspace cascades remaining media items.
+	if err := r.DeleteWorkspace(ctx, ws.ID); err != nil {
+		t.Fatalf("DeleteWorkspace: %v", err)
+	}
+	remainingMedia, err := r.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: ws.ID})
+	if err != nil || len(remainingMedia) != 0 {
+		t.Fatalf("expected media cascaded on workspace delete, got %d err=%v", len(remainingMedia), err)
+	}
+}
+
+func TestDuplicateGroups(t *testing.T) {
+	ctx := context.Background()
+	_, r := newTestRepo(t)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("DupTest", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "d1", WorkspaceID: ws.ID, SourcePath: "/src/1.jpg", Filename: "1.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 500, XXHash64: "samehash", FileModifiedAt: now},
+		{ID: "d2", WorkspaceID: ws.ID, SourcePath: "/src/2.jpg", Filename: "2.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 500, XXHash64: "samehash", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatalf("UpsertMediaItems: %v", err)
+	}
+
+	keeper := "d1"
+	if err := r.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, []db.DuplicateGroupInput{
+		{
+			Group: db.DuplicateGroup{ID: "g1", SignatureKey: "samehash", KeeperMediaID: &keeper},
+			Members: []db.DuplicateMember{
+				{MediaID: "d1", DistanceToKeeper: 0, Decision: db.DecisionKeep},
+				{MediaID: "d2", DistanceToKeeper: 0, Decision: db.DecisionQuarantine},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDuplicateGroups: %v", err)
+	}
+
+	groups, err := r.ListDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, true)
+	if err != nil || len(groups) != 1 || len(groups[0].Members) != 2 {
+		t.Fatalf("unexpected duplicate groups: %+v err=%v", groups, err)
+	}
+
+	if err := r.SetDuplicateMemberDecision(ctx, "g1", "d2", db.DecisionKeep); err != nil {
+		t.Fatalf("SetDuplicateMemberDecision: %v", err)
+	}
+	if err := r.SetDuplicateGroupResolved(ctx, "g1", &keeper, true); err != nil {
+		t.Fatalf("SetDuplicateGroupResolved: %v", err)
+	}
+	unresolved, err := r.ListDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, true)
+	if err != nil || len(unresolved) != 0 {
+		t.Fatalf("expected 0 unresolved groups, got %d err=%v", len(unresolved), err)
+	}
+}
