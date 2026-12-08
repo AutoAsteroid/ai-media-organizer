@@ -88,6 +88,46 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 
 	jobs := make(chan DiscoveredFile, len(discovered))
 	outputs := make([]jobOutput, len(discovered))
+	flushBatchSize := cfg.BatchSize
+	if flushBatchSize <= 0 || flushBatchSize > 20 {
+		flushBatchSize = 20
+	}
+	streamCh := make(chan db.MediaItem, flushBatchSize*2)
+	var flushErr error
+	var flushWg sync.WaitGroup
+	flushWg.Add(1)
+	go func() {
+		defer flushWg.Done()
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		buf := make([]db.MediaItem, 0, flushBatchSize)
+		flush := func() {
+			if len(buf) == 0 || flushErr != nil {
+				buf = buf[:0]
+				return
+			}
+			if err := s.repo.UpsertMediaItems(ctx, buf); err != nil {
+				flushErr = fmt.Errorf("scanner: persist media batch: %w", err)
+			}
+			buf = buf[:0]
+		}
+		for {
+			select {
+			case it, ok := <-streamCh:
+				if !ok {
+					flush()
+					return
+				}
+				buf = append(buf, it)
+				if len(buf) >= flushBatchSize {
+					flush()
+				}
+			case <-ticker.C:
+				flush()
+			}
+		}
+	}()
+
 	var nextIdx atomic.Int64
 	var processedCount atomic.Int64
 	var errCount atomic.Int64
@@ -116,6 +156,9 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 				}
 				item, kfs, errMsg := processDiscoveredFile(ctx, ws.ID, id, f, ffmpegStatus, cfg)
 				outputs[idx] = jobOutput{item: item, keyframes: kfs, errMsg: errMsg}
+				if item.ID != "" {
+					streamCh <- item
+				}
 
 				done := int(processedCount.Add(1))
 				if errMsg != "" {
@@ -137,17 +180,21 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 	}
 	close(jobs)
 	wg.Wait()
+	close(streamCh)
+	flushWg.Wait()
 
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
+	if flushErr != nil {
+		return res, flushErr
+	}
 
-	items := make([]db.MediaItem, 0, len(outputs))
 	for _, out := range outputs {
 		if out.item.ID == "" {
 			continue
 		}
-		items = append(items, out.item)
+		res.ProcessedCount++
 		res.ByType[out.item.MediaType]++
 		if len(out.keyframes) > 0 {
 			res.VideoKeyframes[out.item.ID] = out.keyframes
@@ -156,21 +203,9 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 			res.Errors = append(res.Errors, FileScanError{Path: out.item.SourcePath, Error: out.errMsg})
 		}
 	}
-	res.ProcessedCount = len(items)
 
-	// Persist scanned media items in batches.
-	for start := 0; start < len(items); start += cfg.BatchSize {
-		end := start + cfg.BatchSize
-		if end > len(items) {
-			end = len(items)
-		}
-		if err := s.repo.UpsertMediaItems(ctx, items[start:end]); err != nil {
-			return res, fmt.Errorf("scanner: persist media batch: %w", err)
-		}
-	}
-
-	// Mark active items that no longer exist on disk as 'missing' so re-scans
-	// clear externally deleted/moved files out of duplicates and organizer views.
+	// Mark active items that no longer exist on disk or fall outside configured roots as 'missing'
+	// so deleted/moved files or removed workspace source folders clear out of organizer views.
 	seenPaths := make(map[string]struct{}, len(discovered))
 	for _, f := range discovered {
 		seenPaths[canonicalPathKey(f.Path)] = struct{}{}
@@ -182,12 +217,16 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 		if _, ok := seenPaths[canonicalPathKey(prev.SourcePath)]; ok {
 			continue
 		}
+		if !isUnderWorkspaceRoots(prev.SourcePath, ws) {
+			_ = s.repo.UpdateMediaStatus(ctx, prev.ID, db.MediaStatusMissing)
+			continue
+		}
 		if _, statErr := os.Stat(prev.SourcePath); os.IsNotExist(statErr) {
 			_ = s.repo.UpdateMediaStatus(ctx, prev.ID, db.MediaStatusMissing)
 		}
 	}
 
-	emitProgress(cfg, ScanProgress{Phase: "dedup", Processed: len(items), Total: len(items)})
+	emitProgress(cfg, ScanProgress{Phase: "dedup", Processed: res.ProcessedCount, Total: res.ProcessedCount})
 
 	exactCount, perceptualCount, err := s.RecomputeDuplicateGroups(ctx, ws)
 	if err != nil {
@@ -196,7 +235,7 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 	res.ExactGroups = exactCount
 	res.PerceptualGroups = perceptualCount
 
-	emitProgress(cfg, ScanProgress{Phase: "done", Processed: len(items), Total: len(items), ErrorCount: len(res.Errors)})
+	emitProgress(cfg, ScanProgress{Phase: "done", Processed: res.ProcessedCount, Total: res.ProcessedCount, ErrorCount: len(res.Errors)})
 	return res, nil
 }
 
@@ -338,4 +377,16 @@ func emitProgress(cfg Config, p ScanProgress) {
 	if cfg.ProgressFn != nil {
 		cfg.ProgressFn(p)
 	}
+}
+
+func isUnderWorkspaceRoots(filePath string, ws db.Workspace) bool {
+	if isUnderDir(filePath, ws.DestinationPath) {
+		return true
+	}
+	for _, src := range ws.SourcePaths {
+		if isUnderDir(filePath, src) {
+			return true
+		}
+	}
+	return false
 }

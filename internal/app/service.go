@@ -336,7 +336,15 @@ func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, err
 	if name == "" {
 		return WorkspaceDTO{}, errors.New("app: workspace name is required")
 	}
-	ws := repo.DefaultWorkspace(name, req.SourcePaths, req.DestinationPath)
+	sources := normalizePaths(req.SourcePaths)
+	if len(sources) == 0 {
+		return WorkspaceDTO{}, errors.New("app: at least one source folder is required")
+	}
+	destPath := strings.TrimSpace(req.DestinationPath)
+	if destPath == "" {
+		return WorkspaceDTO{}, errors.New("app: destination folder is required")
+	}
+	ws := repo.DefaultWorkspace(name, sources, destPath)
 	ws.IndexExistingDest = req.IndexExistingDest
 	if req.ApplyMode != "" {
 		ws.ApplyMode = db.ApplyMode(req.ApplyMode)
@@ -354,6 +362,23 @@ func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, err
 	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), created.ID)
 	_, _ = s.repo.EnsureDuplicatesFolder(s.bgCtx(), created.ID)
 	return workspaceToDTO(created), nil
+}
+
+func normalizePaths(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // RenameWorkspace updates a workspace's display name cleanly without altering paths or thresholds.
@@ -380,13 +405,21 @@ func (s *Service) UpdateWorkspace(dto WorkspaceDTO) (WorkspaceDTO, error) {
 	if name == "" {
 		return WorkspaceDTO{}, errors.New("app: workspace name is required")
 	}
+	destPath := strings.TrimSpace(dto.DestinationPath)
+	if destPath == "" {
+		return WorkspaceDTO{}, errors.New("app: destination folder is required")
+	}
+	sources := normalizePaths(dto.SourcePaths)
+	if len(sources) == 0 {
+		return WorkspaceDTO{}, errors.New("app: at least one source folder is required")
+	}
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), dto.ID)
 	if err != nil {
 		return WorkspaceDTO{}, err
 	}
 	ws.Name = name
-	ws.SourcePaths = dto.SourcePaths
-	ws.DestinationPath = dto.DestinationPath
+	ws.SourcePaths = sources
+	ws.DestinationPath = destPath
 	ws.IndexExistingDest = dto.IndexExistingDest
 	if dto.ApplyMode != "" {
 		ws.ApplyMode = db.ApplyMode(dto.ApplyMode)

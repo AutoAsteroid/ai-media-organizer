@@ -246,19 +246,25 @@ func canonicalPathKey(p string) string {
 // IsInDuplicatesDir reports whether filePath is inside <destPath>/Duplicates so
 // quarantined files are never re-scanned or included in perceptual/exact duplicate hashing.
 func IsInDuplicatesDir(filePath, destPath string) bool {
-	if strings.TrimSpace(destPath) == "" || strings.TrimSpace(filePath) == "" {
+	if strings.TrimSpace(destPath) == "" {
 		return false
 	}
-	absDest, err := filepath.Abs(destPath)
+	return isUnderDir(filePath, filepath.Join(destPath, "Duplicates"))
+}
+
+func isUnderDir(filePath, dirPath string) bool {
+	if strings.TrimSpace(dirPath) == "" || strings.TrimSpace(filePath) == "" {
+		return false
+	}
+	absDir, err := filepath.Abs(dirPath)
 	if err != nil {
-		absDest = filepath.Clean(destPath)
+		absDir = filepath.Clean(dirPath)
 	}
 	absFile, err := filepath.Abs(filePath)
 	if err != nil {
 		absFile = filepath.Clean(filePath)
 	}
 	fKey := canonicalPathKey(absFile)
-	sep := string(filepath.Separator)
-	dKey := canonicalPathKey(filepath.Join(absDest, "Duplicates"))
-	return fKey == dKey || strings.HasPrefix(fKey, dKey+sep)
+	dKey := canonicalPathKey(absDir)
+	return fKey == dKey || strings.HasPrefix(fKey, dKey+string(filepath.Separator))
 }

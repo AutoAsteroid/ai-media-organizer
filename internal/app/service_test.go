@@ -320,6 +320,32 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	if err != nil || renamed.Name != "Renamed Library" || renamed.CreatedAt == "" {
 		t.Fatalf("RenameWorkspace: %+v err=%v", renamed, err)
 	}
+
+	// UpdateWorkspace updates source/destination paths cleanly and rejects empty paths.
+	badPaths := renamed
+	badPaths.SourcePaths = nil
+	if _, err := svc.UpdateWorkspace(badPaths); err == nil {
+		t.Fatal("expected empty SourcePaths UpdateWorkspace to fail")
+	}
+	altSrc := filepath.Join(root, "src_alt")
+	altDst := filepath.Join(root, "dst_alt")
+	if err := os.MkdirAll(altSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	renamed.SourcePaths = []string{altSrc}
+	renamed.DestinationPath = altDst
+	updatedWS, err := svc.UpdateWorkspace(renamed)
+	if err != nil || len(updatedWS.SourcePaths) != 1 || updatedWS.SourcePaths[0] != altSrc || updatedWS.DestinationPath != altDst {
+		t.Fatalf("UpdateWorkspace paths: %+v err=%v", updatedWS, err)
+	}
+	// Re-scanning after removing old src marks old source file as missing from active organizer items.
+	if resAfterPathChange, err := svc.ScanWorkspace(ws.ID); err != nil || resAfterPathChange.ProcessedCount != 0 {
+		t.Fatalf("expected 0 active files in empty altSrc, got %+v err=%v", resAfterPathChange, err)
+	}
+	viewAfterPathChange, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil || viewAfterPathChange.TotalItems != 0 {
+		t.Fatalf("expected 0 active items in view after removing old source folder, got %+v err=%v", viewAfterPathChange, err)
+	}
 	if err := svc.DeleteWorkspace(ws.ID); err != nil {
 		t.Fatalf("DeleteWorkspace: %v", err)
 	}
