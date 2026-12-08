@@ -96,7 +96,7 @@ func ImportDestinationTree(
 		}
 		name := d.Name()
 		lower := strings.ToLower(name)
-		if lower == "duplicates" || lower == "review" || lower == "_duplicates" || lower == "_review" {
+		if lower == "duplicates" || lower == "review" {
 			return filepath.SkipDir
 		}
 		if opts.SkipHidden && strings.HasPrefix(name, ".") {

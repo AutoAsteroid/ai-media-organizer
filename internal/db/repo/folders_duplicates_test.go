@@ -48,35 +48,14 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 		t.Fatalf("expected same child name under different parent to succeed: %v", err)
 	}
 
-	// EnsureReviewFolder is idempotent and upgrades legacy '_Review' -> 'Review'.
-	legacy, err := r.CreateFolder(ctx, db.Folder{
-		WorkspaceID: ws.ID, Name: "_Review", IsSystem: true, SortOrder: 999999,
-	})
-	if err != nil {
-		t.Fatalf("create legacy _Review: %v", err)
-	}
+	// EnsureReviewFolder and EnsureDuplicatesFolder are idempotent.
 	rev1, err := r.EnsureReviewFolder(ctx, ws.ID)
-	if err != nil || rev1.ID != legacy.ID || rev1.Name != "Review" {
-		t.Fatalf("EnsureReviewFolder upgrade: %+v err=%v", rev1, err)
-	}
-	// Also verify legacy '_Review/...' proposed_rel_path is normalized even if folder was already 'Review'.
-	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
-		{ID: "legacy_path", WorkspaceID: ws.ID, SourcePath: "/src/old.jpg", Filename: "old.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 50, XXHash64: "legacy", FileModifiedAt: time.Now().UTC()},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.UpsertAssignments(ctx, []db.Assignment{
-		{MediaID: "legacy_path", WorkspaceID: ws.ID, FolderID: &rev1.ID, Source: db.SourceReview, ProposedRelPath: "_Review/old.jpg"},
-	}, false); err != nil {
-		t.Fatal(err)
+	if err != nil || rev1.Name != "Review" || !rev1.IsSystem {
+		t.Fatalf("EnsureReviewFolder 1: %+v err=%v", rev1, err)
 	}
 	rev2, err := r.EnsureReviewFolder(ctx, ws.ID)
 	if err != nil || rev1.ID != rev2.ID || !rev1.IsSystem {
 		t.Fatalf("EnsureReviewFolder mismatch: rev1=%+v rev2=%+v err=%v", rev1, rev2, err)
-	}
-	legacyAssign, err := r.GetAssignment(ctx, "legacy_path")
-	if err != nil || legacyAssign.ProposedRelPath != "Review/old.jpg" {
-		t.Fatalf("expected _Review/old.jpg normalized to Review/old.jpg, got %+v err=%v", legacyAssign, err)
 	}
 	dups, err := r.EnsureDuplicatesFolder(ctx, ws.ID)
 	if err != nil || dups.Name != "Duplicates" || !dups.IsSystem {

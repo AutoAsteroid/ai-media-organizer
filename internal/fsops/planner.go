@@ -19,7 +19,7 @@ import (
 type ApplyOptions struct {
 	Mode                db.ApplyMode // Defaults to workspace.ApplyMode ("move" or "copy")
 	CompanionExtensions []string     // Defaults to [".xmp", ".aae"]
-	SkipReview          bool         // When true, items routed to _Review are left untouched at source
+	SkipReview          bool         // When true, items routed to Review are left untouched at source
 }
 
 // CollisionInfo highlights a filename collision resolved via auto-renaming.
@@ -86,7 +86,7 @@ type DryRunPlan struct {
 	Operations            []PlannedOp                  `json:"operations"`
 }
 
-// QuarantinePlan previews duplicate files scheduled to move into _Duplicates/.
+// QuarantinePlan previews duplicate files scheduled to move into Duplicates/.
 type QuarantinePlan struct {
 	WorkspaceID     string          `json:"workspace_id"`
 	QuarantineDir   string          `json:"quarantine_dir"`

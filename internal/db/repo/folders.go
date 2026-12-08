@@ -198,14 +198,12 @@ func reassignOrphanedToReviewTx(ctx context.Context, tx *sql.Tx, workspaceID, re
 }
 
 // EnsureReviewFolder idempotently retrieves or creates the top-level 'Review'
-// system bucket used for root-level low-confidence or tied items, upgrading
-// legacy '_Review' folders in place.
+// system bucket used for root-level low-confidence or tied items.
 func (r *Repo) EnsureReviewFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
 	return r.ensureSystemFolder(
 		ctx,
 		workspaceID,
 		"Review",
-		"_Review",
 		"Low-confidence or unmatched media pending manual review",
 		999998,
 	)
@@ -213,13 +211,12 @@ func (r *Repo) EnsureReviewFolder(ctx context.Context, workspaceID string) (db.F
 
 // EnsureDuplicatesFolder idempotently retrieves or creates the top-level
 // 'Duplicates' system bucket used to display quarantined duplicates inside the
-// Category Tree, upgrading legacy '_Duplicates' folders in place.
+// Category Tree.
 func (r *Repo) EnsureDuplicatesFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
 	return r.ensureSystemFolder(
 		ctx,
 		workspaceID,
 		"Duplicates",
-		"_Duplicates",
 		"Quarantined duplicate media moved to Duplicates/",
 		999999,
 	)
@@ -227,7 +224,7 @@ func (r *Repo) EnsureDuplicatesFolder(ctx context.Context, workspaceID string) (
 
 func (r *Repo) ensureSystemFolder(
 	ctx context.Context,
-	workspaceID, canonicalName, legacyName, description string,
+	workspaceID, canonicalName, description string,
 	sortOrder int,
 ) (db.Folder, error) {
 	row := r.sql.QueryRowContext(ctx, `
@@ -235,25 +232,10 @@ func (r *Repo) ensureSystemFolder(
 		       text_vector, text_vector_model, image_centroid, seed_count, centroid_updated_at,
 		       created_at, updated_at
 		FROM folders
-		WHERE workspace_id = ? AND parent_id IS NULL AND is_system = 1 AND name IN (?, ?)
-		ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END
-		LIMIT 1`, workspaceID, canonicalName, legacyName, canonicalName)
+		WHERE workspace_id = ? AND parent_id IS NULL AND is_system = 1 AND name = ?
+		LIMIT 1`, workspaceID, canonicalName)
 	f, err := scanFolder(row)
 	if err == nil {
-		if f.Name != canonicalName {
-			f.Name = canonicalName
-			f.Description = description
-			f.SortOrder = sortOrder
-			_ = r.UpdateFolder(ctx, f)
-		}
-		if legacyName != "" {
-			_, _ = r.sql.ExecContext(ctx, `
-				UPDATE assignments
-				SET proposed_rel_path = ? || substr(proposed_rel_path, ?)
-				WHERE workspace_id = ? AND proposed_rel_path LIKE ?`,
-				canonicalName+"/", len(legacyName)+2, workspaceID, legacyName+"/%",
-			)
-		}
 		return f, nil
 	}
 	if !errors.Is(err, db.ErrNotFound) {

@@ -123,7 +123,7 @@ func TestEmbedWorkspaceMediaAndFolderTexts(t *testing.T) {
 		t.Fatalf("expected 2 skipped cached on re-run, got %+v", sum2)
 	}
 
-	// Folder text embedding preserves existing image centroid and skips _Review system folder.
+	// Folder text embedding preserves existing image centroid and skips Review system folder.
 	if _, err := r.EnsureReviewFolder(ctx, ws.ID); err != nil {
 		t.Fatal(err)
 	}

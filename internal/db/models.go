@@ -28,7 +28,7 @@ type MediaStatus string
 
 const (
 	MediaStatusActive      MediaStatus = "active"      // Eligible for classification and Apply
-	MediaStatusQuarantined MediaStatus = "quarantined" // Moved into _Duplicates/ quarantine
+	MediaStatusQuarantined MediaStatus = "quarantined" // Moved into Duplicates/ quarantine
 	MediaStatusPurged      MediaStatus = "purged"      // Permanently removed from quarantine
 	MediaStatusMissing     MediaStatus = "missing"     // Source file disappeared before Apply
 )
@@ -57,7 +57,7 @@ const (
 	SourceRule   AssignmentSource = "rule"   // Matched a deterministic folder_rule
 	SourceAI     AssignmentSource = "ai"     // Scored by the hierarchical vector classifier
 	SourceManual AssignmentSource = "manual" // Explicitly dragged/dropped by the user
-	SourceReview AssignmentSource = "review" // Routed to _Review due to low confidence or tie
+	SourceReview AssignmentSource = "review" // Routed to Review due to low confidence or tie
 )
 
 // BatchType identifies the disk operation category of an apply_batches row.

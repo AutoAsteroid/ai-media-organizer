@@ -131,12 +131,12 @@ func TestHierarchicalRoutingAndLiveModeBCentroidUpdates(t *testing.T) {
 		{MediaID: "beach1", ModelName: "ViT-B-32", Vector: []float32{0.9, 0.43589, 0}},
 		// Strong match for Travel ({1,0,0}), exact tie between Beach and City (y=0) -> must stay in Travel!
 		{MediaID: "tie_sub", ModelName: "ViT-B-32", Vector: []float32{1, 0, 0}},
-		// Equal cosine to Travel and Pets -> root tie -> _Review!
+		// Equal cosine to Travel and Pets -> root tie -> Review!
 		{MediaID: "tie_root", ModelName: "ViT-B-32", Vector: []float32{0.7071, 0.7071, 0}},
-		// Orthogonal to Travel and Pets -> z-axis -> initially _Review, then Food after Mode B seed!
+		// Orthogonal to Travel and Pets -> z-axis -> initially Review, then Food after Mode B seed!
 		{MediaID: "food_seed", ModelName: "ViT-B-32", Vector: []float32{0, 0, 1}},
 		{MediaID: "food_other", ModelName: "ViT-B-32", Vector: []float32{0, 0, 1}},
-		// Even if a doc somehow had a vector, rules-only enforcement routes unmatched docs to _Review.
+		// Even if a doc somehow had a vector, rules-only enforcement routes unmatched docs to Review.
 		{MediaID: "doc_unmatched", ModelName: "ViT-B-32", Vector: []float32{0, 1, 0}},
 	}); err != nil {
 		t.Fatal(err)
@@ -175,16 +175,16 @@ func TestHierarchicalRoutingAndLiveModeBCentroidUpdates(t *testing.T) {
 		t.Fatalf("expected subfolder tie to stop at parent Travel, got %+v", byID["tie_sub"])
 	}
 	if byID["tie_root"].Source != db.SourceReview {
-		t.Fatalf("expected root tie to route to _Review, got %+v", byID["tie_root"])
+		t.Fatalf("expected root tie to route to Review, got %+v", byID["tie_root"])
 	}
 	if *byID["doc1"].FolderID != docsFolder.ID || byID["doc1"].Source != db.SourceRule || byID["doc1"].ProposedRelPath != "Docs/2026/03/tax.pdf" {
 		t.Fatalf("expected doc1 rule match Docs/2026/03/tax.pdf, got %+v", byID["doc1"])
 	}
 	if byID["doc_unmatched"].Source != db.SourceReview {
-		t.Fatalf("expected unmatched document to stay in _Review (never AI), got %+v", byID["doc_unmatched"])
+		t.Fatalf("expected unmatched document to stay in Review (never AI), got %+v", byID["doc_unmatched"])
 	}
 	if byID["food_other"].Source != db.SourceReview {
-		t.Fatalf("expected food_other initially in _Review, got %+v", byID["food_other"])
+		t.Fatalf("expected food_other initially in Review, got %+v", byID["food_other"])
 	}
 
 	// Mode B live seed feedback: user drags food_seed into Food and marks as seed.
@@ -204,7 +204,7 @@ func TestHierarchicalRoutingAndLiveModeBCentroidUpdates(t *testing.T) {
 		t.Fatalf("expected live centroid update to route food_other into Food, got %+v", byID2["food_other"])
 	}
 
-	// Slider adjustment (MinConfidence=0.99): locked food_seed stays in Food, unlocked beach1 drops to _Review.
+	// Slider adjustment (MinConfidence=0.99): locked food_seed stays in Food, unlocked beach1 drops to Review.
 	strictOpts := opts
 	strictOpts.MinConfidence = 0.99
 	res3, err := sess.ClassifyAll(ctx, strictOpts)
@@ -219,6 +219,6 @@ func TestHierarchicalRoutingAndLiveModeBCentroidUpdates(t *testing.T) {
 		t.Fatalf("locked food_seed must survive strict slider, got %+v", byID3["food_seed"])
 	}
 	if byID3["beach1"].Source != db.SourceReview {
-		t.Fatalf("expected beach1 to drop to _Review at MinConfidence=0.99, got %+v", byID3["beach1"])
+		t.Fatalf("expected beach1 to drop to Review at MinConfidence=0.99, got %+v", byID3["beach1"])
 	}
 }

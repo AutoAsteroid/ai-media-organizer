@@ -59,7 +59,7 @@ func ExecuteApply(
 }
 
 // ExecuteQuarantine moves duplicate media items and their companion sidecars into
-// <destination>/_Duplicates/ as an undoable batch and updates media status to 'quarantined'.
+// <destination>/Duplicates/ as an undoable batch and updates media status to 'quarantined'.
 func ExecuteQuarantine(
 	ctx context.Context,
 	r *repo.Repo,
@@ -246,7 +246,7 @@ func summarizeTopErrors(logs []db.OperationLog, limit int) []db.BatchErrorSummar
 	return out
 }
 
-// PurgeQuarantine permanently deletes files previously moved into _Duplicates/
+// PurgeQuarantine permanently deletes files previously moved into Duplicates/
 // across active quarantine batches. Requires confirmed=true as an explicit safety guard.
 func PurgeQuarantine(
 	ctx context.Context,
@@ -352,7 +352,7 @@ func PurgeQuarantine(
 		logs = append(logs, logEntry)
 	}
 
-	// Best-effort cleanup of empty _Duplicates directory if all files were purged.
+	// Best-effort cleanup of empty Duplicates directory if all files were purged.
 	var sortedDirs []string
 	for d := range dirsToClean {
 		sortedDirs = append(sortedDirs, d)

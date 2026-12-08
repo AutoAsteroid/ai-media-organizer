@@ -59,8 +59,6 @@ var defaultExtensionTypes = map[string]db.MediaType{
 }
 
 var systemJunkNames = map[string]struct{}{
-	"_duplicates":               {},
-	"_review":                   {},
 	".ds_store":                 {},
 	"thumbs.db":                 {},
 	"desktop.ini":               {},
@@ -245,9 +243,8 @@ func canonicalPathKey(p string) string {
 	return clean
 }
 
-// IsInDuplicatesDir reports whether filePath is inside <destPath>/Duplicates or
-// legacy <destPath>/_Duplicates so quarantined files are never re-scanned or
-// included in perceptual/exact duplicate hashing.
+// IsInDuplicatesDir reports whether filePath is inside <destPath>/Duplicates so
+// quarantined files are never re-scanned or included in perceptual/exact duplicate hashing.
 func IsInDuplicatesDir(filePath, destPath string) bool {
 	if strings.TrimSpace(destPath) == "" || strings.TrimSpace(filePath) == "" {
 		return false
@@ -262,11 +259,6 @@ func IsInDuplicatesDir(filePath, destPath string) bool {
 	}
 	fKey := canonicalPathKey(absFile)
 	sep := string(filepath.Separator)
-	for _, dirName := range []string{"Duplicates", "_Duplicates"} {
-		dKey := canonicalPathKey(filepath.Join(absDest, dirName))
-		if fKey == dKey || strings.HasPrefix(fKey, dKey+sep) {
-			return true
-		}
-	}
-	return false
+	dKey := canonicalPathKey(filepath.Join(absDest, "Duplicates"))
+	return fKey == dKey || strings.HasPrefix(fKey, dKey+sep)
 }

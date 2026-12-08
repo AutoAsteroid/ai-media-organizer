@@ -142,11 +142,11 @@ type Session struct {
 	assignments map[string]db.Assignment
 }
 
-// NewSession loads workspace state into memory and ensures a '_Review' folder exists.
+// NewSession loads workspace state into memory and ensures a 'Review' folder exists.
 func NewSession(ctx context.Context, r *repo.Repo, ws db.Workspace) (*Session, error) {
 	reviewFolder, err := r.EnsureReviewFolder(ctx, ws.ID)
 	if err != nil {
-		return nil, fmt.Errorf("classifier: ensure _Review folder: %w", err)
+		return nil, fmt.Errorf("classifier: ensure Review folder: %w", err)
 	}
 	s := &Session{
 		repo:         r,
@@ -307,7 +307,7 @@ func (s *Session) classifySingle(it db.MediaItem, opts ClassifyOptions, now time
 		}
 	}
 
-	// 2. Documents are strictly rule-routed in v1; unmatched documents go to _Review.
+	// 2. Documents are strictly rule-routed in v1; unmatched documents go to Review.
 	if it.MediaType == db.MediaTypeDocument || it.MediaType == db.MediaTypeOther {
 		revID := s.reviewFolder.ID
 		return db.Assignment{
@@ -389,7 +389,7 @@ func (s *Session) scoreTopDown(
 
 		if top1.score < opts.MinConfidence || (len(scored) >= 2 && margin < opts.MinMargin) {
 			if currentParent == nil {
-				// Root-level low confidence or tie -> route to top-level _Review.
+				// Root-level low confidence or tie -> route to top-level Review.
 				return s.reviewFolder, db.SourceReview, top1.score, margin
 			}
 			// Subfolder-level low confidence or tie -> keep in parent folder.

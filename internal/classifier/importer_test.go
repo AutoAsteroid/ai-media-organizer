@@ -30,8 +30,6 @@ func TestImportDestinationTreeDepthLimitAndSeeding(t *testing.T) {
 		filepath.Join(dest, ".hidden"),
 		filepath.Join(dest, "Duplicates"),
 		filepath.Join(dest, "Review"),
-		filepath.Join(dest, "_Duplicates"),
-		filepath.Join(dest, "_Review"),
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -88,7 +86,7 @@ func TestImportDestinationTreeDepthLimitAndSeeding(t *testing.T) {
 	// Verify Japan centroid was seeded.
 	var japan db.Folder
 	for _, f := range res.Folders {
-		if f.Name == "TooDeep" || f.Name == ".hidden" || f.Name == "Duplicates" || f.Name == "_Duplicates" || f.Name == "Review" {
+		if f.Name == "TooDeep" || f.Name == ".hidden" || f.Name == "Duplicates" || f.Name == "Review" {
 			t.Fatalf("unexpected excluded folder imported: %+v", f)
 		}
 		if f.Name == "Japan" {

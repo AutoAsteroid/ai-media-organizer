@@ -111,6 +111,6 @@ func TestAutoDiscoverAndMergeClusters(t *testing.T) {
 
 	noiseAssign, err := r.GetAssignment(ctx, "noise")
 	if err != nil || noiseAssign.Source != db.SourceReview {
-		t.Fatalf("expected noise item routed to _Review, got %+v err=%v", noiseAssign, err)
+		t.Fatalf("expected noise item routed to Review, got %+v err=%v", noiseAssign, err)
 	}
 }

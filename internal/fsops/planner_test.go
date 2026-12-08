@@ -141,8 +141,8 @@ func TestPlanApplyFlagsMissingSourcesAndAllReviewGuardrail(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.UpsertAssignments(ctx, []db.Assignment{
-		{MediaID: "p1", WorkspaceID: ws.ID, FolderID: &review.ID, Source: db.SourceReview, ProposedRelPath: "_Review/present.jpg"},
-		{MediaID: "m1", WorkspaceID: ws.ID, FolderID: &review.ID, Source: db.SourceReview, ProposedRelPath: "_Review/missing.jpg"},
+		{MediaID: "p1", WorkspaceID: ws.ID, FolderID: &review.ID, Source: db.SourceReview, ProposedRelPath: "Review/present.jpg"},
+		{MediaID: "m1", WorkspaceID: ws.ID, FolderID: &review.ID, Source: db.SourceReview, ProposedRelPath: "Review/missing.jpg"},
 	}, false); err != nil {
 		t.Fatal(err)
 	}

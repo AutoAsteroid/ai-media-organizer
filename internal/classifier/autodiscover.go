@@ -49,7 +49,7 @@ type AutoDiscoverOptions struct {
 	Method         string // "kmeans" (default) or "hdbscan"
 	NClusters      int    // Target cluster count for kmeans (default 8)
 	MinClusterSize int    // Minimum cluster size for hdbscan (default 5)
-	OnlyUnassigned bool   // Only cluster unassigned or _Review items
+	OnlyUnassigned bool   // Only cluster unassigned or Review items
 	Vocabulary     []string
 	VLMEnabled     bool
 	VLMEndpoint    string
@@ -416,7 +416,7 @@ func ApplyDiscoveredClusters(
 		}
 	}
 
-	// Route HDBSCAN outlier items to _Review.
+	// Route HDBSCAN outlier items to Review.
 	revID := reviewFolder.ID
 	for _, mid := range noiseMediaIDs {
 		it, ok := itemByID[mid]
