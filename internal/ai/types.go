@@ -79,7 +79,7 @@ func CatalogModels() []ModelSpec {
 			Arch:         "ViT-B-16-SigLIP",
 			Pretrained:   "webli",
 			ApproxSizeMB: 820,
-			Description:  "Strong zero-shot text-to-image category matching for Mode A.",
+			Description:  "Strong zero-shot text-to-image category matching for your folders.",
 		},
 		{
 			ID:           "ViT-L-14",

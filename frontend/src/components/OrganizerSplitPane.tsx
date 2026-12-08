@@ -404,7 +404,7 @@ export function OrganizerSplitPane({
           </div>
 
           <span className="text-[11px] text-slate-400">
-            Preview changes stay inside the app until you click <strong className="text-emerald-300">Review &amp; Move/Copy to Disk...</strong>
+            Preview changes stay inside the app until you click <strong className="text-emerald-300">Review &amp; Move/Copy to Disk</strong>
           </span>
         </div>
 
@@ -412,7 +412,8 @@ export function OrganizerSplitPane({
         {activeMethod === "folders" && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-xs">
             <p className="text-slate-300">
-              Create or import your folders on the left, then click <strong className="text-white">Run AI Preview</strong> to let AI match files by folder name &amp; description.
+              Create folders on the left or load your existing output directory structure, then click{" "}
+              <strong className="text-white">Run AI Preview</strong> to match files by folder name &amp; description.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -425,9 +426,10 @@ export function OrganizerSplitPane({
               <button
                 type="button"
                 onClick={handleImportTree}
+                title="Scan your destination/output directory and load its existing folder structure into the Category Tree"
                 className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
               >
-                <FolderInput className="h-3.5 w-3.5" /> Import Existing Tree
+                <FolderInput className="h-3.5 w-3.5" /> Load Output Folders
               </button>
               <button
                 type="button"
@@ -615,10 +617,10 @@ export function OrganizerSplitPane({
             <div className="flex items-center gap-1">
               <button
                 onClick={handleImportTree}
-                title="Import existing destination folders"
+                title="Load the current folder structure from your destination/output directory"
                 className="flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
               >
-                <FolderInput className="h-3.5 w-3.5" /> Import
+                <FolderInput className="h-3.5 w-3.5" /> From Output
               </button>
               <button
                 onClick={() => setNewFolderParent("")}
@@ -921,9 +923,12 @@ export function OrganizerSplitPane({
               <input
                 value={newFolderDesc}
                 onChange={(e) => setNewFolderDesc(e.target.value)}
-                placeholder="Optional AI description (improves Mode A zero-shot matching)"
+                placeholder="Optional description (e.g. beach photos, sunsets, receipts)"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               />
+              <p className="text-[11px] text-slate-400">
+                Optional AI hint: adding a short description helps AI match files by folder name &amp; meaning.
+              </p>
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setNewFolderParent(null)} className="rounded-lg px-3 py-1.5 text-sm text-slate-300">

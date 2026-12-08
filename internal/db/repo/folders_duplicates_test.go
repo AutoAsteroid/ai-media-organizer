@@ -59,9 +59,24 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 	if err != nil || rev1.ID != legacy.ID || rev1.Name != "Review" {
 		t.Fatalf("EnsureReviewFolder upgrade: %+v err=%v", rev1, err)
 	}
+	// Also verify legacy '_Review/...' proposed_rel_path is normalized even if folder was already 'Review'.
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "legacy_path", WorkspaceID: ws.ID, SourcePath: "/src/old.jpg", Filename: "old.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 50, XXHash64: "legacy", FileModifiedAt: time.Now().UTC()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "legacy_path", WorkspaceID: ws.ID, FolderID: &rev1.ID, Source: db.SourceReview, ProposedRelPath: "_Review/old.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
 	rev2, err := r.EnsureReviewFolder(ctx, ws.ID)
 	if err != nil || rev1.ID != rev2.ID || !rev1.IsSystem {
 		t.Fatalf("EnsureReviewFolder mismatch: rev1=%+v rev2=%+v err=%v", rev1, rev2, err)
+	}
+	legacyAssign, err := r.GetAssignment(ctx, "legacy_path")
+	if err != nil || legacyAssign.ProposedRelPath != "Review/old.jpg" {
+		t.Fatalf("expected _Review/old.jpg normalized to Review/old.jpg, got %+v err=%v", legacyAssign, err)
 	}
 	dups, err := r.EnsureDuplicatesFolder(ctx, ws.ID)
 	if err != nil || dups.Name != "Duplicates" || !dups.IsSystem {

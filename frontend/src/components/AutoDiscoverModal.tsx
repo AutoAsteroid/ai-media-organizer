@@ -120,7 +120,7 @@ export function AutoDiscoverModal({
           <div className="flex items-center gap-2">
             <Wand2 className="h-5 w-5 text-indigo-400" />
             <div>
-              <h2 className="text-base font-semibold text-white">Mode C — Auto-Discover Categories</h2>
+              <h2 className="text-base font-semibold text-white">Auto-Discover Categories</h2>
               <p className="text-xs text-slate-400">
                 Cluster embedded media vectors, preview suggested names, and edit or merge folders before creating your tree.
               </p>

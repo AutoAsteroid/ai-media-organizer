@@ -360,7 +360,7 @@ export default function App() {
                 title={
                   lastSavedBatch
                     ? `Batch #${lastSavedBatch.ID.slice(0, 8)} saved ${lastSavedBatch.SucceededOps} operation(s) on ${new Date(lastSavedBatch.CreatedAt).toLocaleString()}`
-                    : "All sorting previews happen safely in memory until you click Review & Move/Copy to Disk..."
+                    : "All sorting previews happen safely in memory until you click Review & Move/Copy to Disk"
                 }
                 className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
                   lastSavedBatch
@@ -389,10 +389,10 @@ export default function App() {
               </button>
               <button
                 onClick={() => setApplyModalTab("apply")}
-                title="Run AI Preview only organizes inside the app. Review & Move/Copy to Disk... is the only action that moves or copies files on your hard drive."
+                title="Run AI Preview only organizes inside the app. Review & Move/Copy to Disk is the only action that moves or copies files on your hard drive."
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
               >
-                <HardDrive className="h-3.5 w-3.5" /> Review &amp; Move/Copy to Disk...
+                <HardDrive className="h-3.5 w-3.5" /> Review &amp; Move/Copy to Disk
               </button>
               <button
                 onClick={() => setApplyModalTab("history")}

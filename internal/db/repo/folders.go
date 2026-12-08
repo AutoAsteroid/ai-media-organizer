@@ -244,14 +244,15 @@ func (r *Repo) ensureSystemFolder(
 			f.Name = canonicalName
 			f.Description = description
 			f.SortOrder = sortOrder
-			if upErr := r.UpdateFolder(ctx, f); upErr == nil && legacyName != "" {
-				_, _ = r.sql.ExecContext(ctx, `
-					UPDATE assignments
-					SET proposed_rel_path = ? || substr(proposed_rel_path, ?)
-					WHERE workspace_id = ? AND folder_id = ? AND proposed_rel_path LIKE ?`,
-					canonicalName+"/", len(legacyName)+2, workspaceID, f.ID, legacyName+"/%",
-				)
-			}
+			_ = r.UpdateFolder(ctx, f)
+		}
+		if legacyName != "" {
+			_, _ = r.sql.ExecContext(ctx, `
+				UPDATE assignments
+				SET proposed_rel_path = ? || substr(proposed_rel_path, ?)
+				WHERE workspace_id = ? AND proposed_rel_path LIKE ?`,
+				canonicalName+"/", len(legacyName)+2, workspaceID, legacyName+"/%",
+			)
 		}
 		return f, nil
 	}
