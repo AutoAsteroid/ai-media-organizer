@@ -170,6 +170,16 @@ func (s *Service) BootstrapSidecar(allowInstall bool) (ai.SidecarStatus, error) 
 }
 
 func (s *Service) bootstrapSidecarWithCtx(ctx context.Context, allowInstall bool) (ai.SidecarStatus, error) {
+	if allowInstall && s.sidecarMgr != nil {
+		// Stop any running sidecar before uv upgrades wheels inside .venv so Windows
+		// does not hold file locks on torch DLLs.
+		_ = s.sidecarMgr.Stop(ctx)
+		s.mu.Lock()
+		s.embedder = nil
+		s.modelManager = nil
+		s.clusterLabeler = nil
+		s.mu.Unlock()
+	}
 	if _, err := ai.BootstrapSidecar(ctx, s.sidecarCfg, allowInstall, func(p ai.ModelDownloadProgress) {
 		s.emit("model:download", p)
 	}); err != nil {

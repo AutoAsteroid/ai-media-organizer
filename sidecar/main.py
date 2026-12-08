@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -93,17 +93,25 @@ def get_cache_dir() -> str:
     return os.environ.get("HF_HOME") or os.environ.get("TORCH_HOME") or str(Path.home() / ".cache" / "huggingface")
 
 
-def detect_device() -> str:
+def detect_device() -> Tuple[str, str]:
+    """Selects cuda -> mps -> cpu, running a CUDA kernel check so unsupported
+    GPU architectures (e.g. Blackwell sm_120 on older CUDA wheels) fall back cleanly."""
     try:
         import torch  # type: ignore
 
         if torch.cuda.is_available():
-            return "cuda"
+            try:
+                _ = (torch.zeros(4, device="cuda") + 1).sum().item()
+                return "cuda", ""
+            except RuntimeError as exc:
+                msg = f"CUDA kernel test failed ({exc}); falling back to CPU."
+                print(f"[sidecar] WARNING: {msg}", flush=True)
+                return "cpu", msg
         if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            return "mps"
+            return "mps", ""
     except Exception:
         pass
-    return "cpu"
+    return "cpu", ""
 
 
 def is_model_cached(spec: ModelSpec) -> bool:
@@ -144,7 +152,7 @@ class ModelBackend:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.progress_lock = threading.Lock()
-        self.device: str = detect_device()
+        self.device, self.cuda_warning = detect_device()
         self.loaded_model_id: Optional[str] = None
         self.model: Any = None
         self.preprocess: Any = None
@@ -228,17 +236,37 @@ class ModelBackend:
                 mon_thread.start()
 
             try:
-                model, _, preprocess = open_clip.create_model_and_transforms(
-                    spec.arch, pretrained=spec.pretrained, device=self.device
-                )
-                model.eval()
-                tokenizer = open_clip.get_tokenizer(spec.arch)
+                try:
+                    model, _, preprocess = open_clip.create_model_and_transforms(
+                        spec.arch, pretrained=spec.pretrained, device=self.device
+                    )
+                    model.eval()
+                    tokenizer = open_clip.get_tokenizer(spec.arch)
 
-                # Probe embedding dimension cleanly with a zero-cost dummy text pass.
-                with torch.no_grad():
-                    tokens = tokenizer(["probe"]).to(self.device)
-                    feat = model.encode_text(tokens)
-                    dim = int(feat.shape[-1])
+                    # Probe embedding dimension and verify an actual forward pass on device.
+                    with torch.no_grad():
+                        tokens = tokenizer(["probe"]).to(self.device)
+                        feat = model.encode_text(tokens)
+                        dim = int(feat.shape[-1])
+                except RuntimeError as exc:
+                    if self.device != "cuda":
+                        raise
+                    self.cuda_warning = f"CUDA model execution failed ({exc}); fell back to CPU."
+                    print(f"[sidecar] WARNING: {self.cuda_warning}", flush=True)
+                    self.device = "cpu"
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                    model, _, preprocess = open_clip.create_model_and_transforms(
+                        spec.arch, pretrained=spec.pretrained, device="cpu"
+                    )
+                    model.eval()
+                    tokenizer = open_clip.get_tokenizer(spec.arch)
+                    with torch.no_grad():
+                        tokens = tokenizer(["probe"]).to("cpu")
+                        feat = model.encode_text(tokens)
+                        dim = int(feat.shape[-1])
             finally:
                 stop_monitor.set()
                 if mon_thread.is_alive():
@@ -379,6 +407,7 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
             "loaded_model": be.loaded_model_id or "",
             "dim": be.dim,
             "cache_dir": get_cache_dir(),
+            "cuda_warning": be.cuda_warning,
             "active_download": be.get_download_status(),
         }
 

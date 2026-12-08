@@ -23,6 +23,7 @@ export interface SidecarStatus {
   dim: number;
   cache_dir: string;
   base_url?: string;
+  cuda_warning?: string;
   active_download?: ModelDownloadProgress;
 }
 

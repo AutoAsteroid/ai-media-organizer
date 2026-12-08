@@ -70,6 +70,27 @@ export function ModelConsentModal({
     }
   };
 
+  const handleUpgradeCUDA = async () => {
+    setError("");
+    setDownloading(true);
+    setProgress({
+      phase: "bootstrapping",
+      model_id: "sidecar-runtime",
+      downloaded_bytes: 0,
+      total_bytes: 2800 * 1024 * 1024,
+      percent: 5,
+      message: "Upgrading PyTorch to CUDA 12.8 (Blackwell / RTX 50-series)...",
+    });
+    try {
+      await backend().BootstrapSidecar(true);
+      setDownloading(false);
+      onModelReady();
+    } catch (e) {
+      setDownloading(false);
+      setError(String(e));
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
@@ -109,15 +130,32 @@ export function ModelConsentModal({
         )}
 
         {health.sidecar_available && (
-          <div className="mb-4 flex items-center justify-between rounded-lg border border-emerald-800/50 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
-            <span className="flex items-center gap-1.5">
-              <Cpu className="h-4 w-4 text-emerald-400" />
-              Sidecar connected • Device: <strong className="uppercase">{health.sidecar_status.device}</strong>
-            </span>
-            {health.sidecar_status.loaded_model && (
-              <span>
-                Loaded: <strong>{health.sidecar_status.loaded_model}</strong>
+          <div className="mb-4 space-y-2">
+            <div className="flex items-center justify-between rounded-lg border border-emerald-800/50 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
+              <span className="flex items-center gap-1.5">
+                <Cpu className="h-4 w-4 text-emerald-400" />
+                Sidecar connected • Device: <strong className="uppercase">{health.sidecar_status.device}</strong>
               </span>
+              {health.sidecar_status.loaded_model && (
+                <span>
+                  Loaded: <strong>{health.sidecar_status.loaded_model}</strong>
+                </span>
+              )}
+            </div>
+            {health.sidecar_status.cuda_warning && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+                <span className="min-w-0 truncate" title={health.sidecar_status.cuda_warning}>
+                  {health.sidecar_status.cuda_warning}
+                </span>
+                <button
+                  type="button"
+                  disabled={downloading}
+                  onClick={handleUpgradeCUDA}
+                  className="shrink-0 rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                >
+                  Upgrade to CUDA 12.8
+                </button>
+              </div>
             )}
           </div>
         )}
