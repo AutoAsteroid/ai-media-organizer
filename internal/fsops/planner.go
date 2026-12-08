@@ -1,0 +1,397 @@
+package fsops
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+)
+
+// ApplyOptions configures dry-run planning and execution.
+type ApplyOptions struct {
+	Mode                db.ApplyMode // Defaults to workspace.ApplyMode ("move" or "copy")
+	CompanionExtensions []string     // Defaults to [".xmp", ".aae"]
+	SkipReview          bool         // When true, items routed to _Review are left untouched at source
+}
+
+// CollisionInfo highlights a filename collision resolved via auto-renaming.
+type CollisionInfo struct {
+	MediaID      string `json:"media_id"`
+	OriginalDst  string `json:"original_dst"`
+	ResolvedDst  string `json:"resolved_dst"`
+	IsCompanion  bool   `json:"is_companion"`
+	SourcePath   string `json:"source_path"`
+}
+
+// FolderPlanSummary aggregates planned file counts and bytes per destination folder.
+type FolderPlanSummary struct {
+	RelFolder string `json:"rel_folder"`
+	FileCount int    `json:"file_count"`
+	TotalBytes int64 `json:"total_bytes"`
+}
+
+// PlannedCompanion represents a companion sidecar file scheduled alongside its parent media item.
+type PlannedCompanion struct {
+	MediaID          string `json:"media_id"`
+	SrcPath          string `json:"src_path"`
+	DstPath          string `json:"dst_path"`
+	CollidedFromPath string `json:"collided_from_path,omitempty"`
+}
+
+// PlannedOp represents a single media file operation computed by PlanApply.
+type PlannedOp struct {
+	MediaID          string             `json:"media_id"`
+	SrcPath          string             `json:"src_path"`
+	DstPath          string             `json:"dst_path"`
+	RelFolder        string             `json:"rel_folder"`
+	SizeBytes        int64              `json:"size_bytes"`
+	ExpectedXXHash   string             `json:"expected_xxhash"`
+	CollidedFromPath string             `json:"collided_from_path,omitempty"`
+	CrossVolume      bool               `json:"cross_volume"`
+	Companions       []PlannedCompanion `json:"companions,omitempty"`
+}
+
+// DryRunPlan previews all disk changes, collisions, and folder summaries before Apply.
+type DryRunPlan struct {
+	WorkspaceID      string                       `json:"workspace_id"`
+	Mode             db.ApplyMode                 `json:"mode"`
+	DestinationPath  string                       `json:"destination_path"`
+	TotalFiles       int                          `json:"total_files"`
+	TotalCompanions  int                          `json:"total_companions"`
+	TotalBytes       int64                        `json:"total_bytes"`
+	CrossVolumeCount int                          `json:"cross_volume_count"`
+	ByFolder         map[string]FolderPlanSummary `json:"by_folder"`
+	Collisions       []CollisionInfo              `json:"collisions,omitempty"`
+	Operations       []PlannedOp                  `json:"operations"`
+}
+
+// QuarantinePlan previews duplicate files scheduled to move into _Duplicates/.
+type QuarantinePlan struct {
+	WorkspaceID     string          `json:"workspace_id"`
+	QuarantineDir   string          `json:"quarantine_dir"`
+	TotalFiles      int             `json:"total_files"`
+	TotalCompanions int             `json:"total_companions"`
+	TotalBytes      int64           `json:"total_bytes"`
+	Operations      []PlannedOp     `json:"operations"`
+	Collisions      []CollisionInfo `json:"collisions,omitempty"`
+}
+
+// PlanApply computes a collision-free dry-run plan for all active source items
+// in ws based on their virtual assignments in SQLite.
+func PlanApply(
+	ctx context.Context,
+	r *repo.Repo,
+	ws db.Workspace,
+	opts ApplyOptions,
+) (DryRunPlan, error) {
+	if strings.TrimSpace(ws.DestinationPath) == "" {
+		return DryRunPlan{}, fmt.Errorf("fsops: workspace destination_path is empty")
+	}
+	absDest, err := filepath.Abs(ws.DestinationPath)
+	if err != nil {
+		absDest = filepath.Clean(ws.DestinationPath)
+	}
+
+	mode := opts.Mode
+	if mode == "" {
+		mode = ws.ApplyMode
+	}
+	if mode == "" {
+		mode = db.ApplyModeMove
+	}
+	compExts := opts.CompanionExtensions
+	if len(compExts) == 0 {
+		compExts = DefaultCompanionExtensions
+	}
+
+	folders, err := r.ListFolders(ctx, ws.ID)
+	if err != nil {
+		return DryRunPlan{}, fmt.Errorf("fsops: list folders: %w", err)
+	}
+	folderPaths := classifier.BuildFolderPaths(folders)
+	folderByID := make(map[string]db.Folder, len(folders))
+	for _, f := range folders {
+		folderByID[f.ID] = f
+	}
+
+	isDest := false
+	items, err := r.ListMediaItems(ctx, db.MediaFilter{
+		WorkspaceID:           ws.ID,
+		Status:                db.MediaStatusActive,
+		IsDestinationExisting: &isDest,
+	})
+	if err != nil {
+		return DryRunPlan{}, fmt.Errorf("fsops: list active media: %w", err)
+	}
+
+	assigns, err := r.ListAssignments(ctx, db.AssignmentFilter{WorkspaceID: ws.ID})
+	if err != nil {
+		return DryRunPlan{}, fmt.Errorf("fsops: list assignments: %w", err)
+	}
+	assignByMedia := make(map[string]db.Assignment, len(assigns))
+	for _, a := range assigns {
+		assignByMedia[a.MediaID] = a
+	}
+
+	// Sort deterministically so collision numbering is repeatable across runs.
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].SourcePath < items[j].SourcePath
+	})
+
+	plan := DryRunPlan{
+		WorkspaceID:     ws.ID,
+		Mode:            mode,
+		DestinationPath: absDest,
+		ByFolder:        make(map[string]FolderPlanSummary),
+	}
+	reserved := make(map[string]struct{})
+
+	for _, it := range items {
+		a, ok := assignByMedia[it.ID]
+		if !ok {
+			continue
+		}
+		if opts.SkipReview && a.Source == db.SourceReview {
+			continue
+		}
+
+		relPath := strings.TrimSpace(a.ProposedRelPath)
+		if relPath == "" && a.FolderID != nil {
+			if fp, ok := folderPaths[*a.FolderID]; ok {
+				relPath = path.Join(fp, it.Filename)
+			}
+		}
+		if relPath == "" {
+			continue
+		}
+
+		cleanRel := filepath.FromSlash(strings.TrimPrefix(relPath, "/"))
+		rawDst := filepath.Join(absDest, cleanRel)
+
+		// Skip no-op if source and resolved destination are identical.
+		if canonicalPathKey(it.SourcePath) == canonicalPathKey(rawDst) {
+			reserved[canonicalPathKey(rawDst)] = struct{}{}
+			continue
+		}
+
+		resolvedDst, collided := resolveUniquePath(rawDst, reserved)
+		if collided {
+			plan.Collisions = append(plan.Collisions, CollisionInfo{
+				MediaID:     it.ID,
+				OriginalDst: rawDst,
+				ResolvedDst: resolvedDst,
+				SourcePath:  it.SourcePath,
+			})
+		}
+
+		crossVol := isCrossVolume(it.SourcePath, resolvedDst)
+		if mode == db.ApplyModeMove && crossVol {
+			plan.CrossVolumeCount++
+		}
+
+		relFolder := filepath.ToSlash(filepath.Dir(cleanRel))
+		if a.FolderID != nil {
+			if f, ok := folderByID[*a.FolderID]; ok && relFolder == "." {
+				relFolder = f.Name
+			}
+		}
+
+		op := PlannedOp{
+			MediaID:        it.ID,
+			SrcPath:        it.SourcePath,
+			DstPath:        resolvedDst,
+			RelFolder:      relFolder,
+			SizeBytes:      it.SizeBytes,
+			ExpectedXXHash: it.XXHash64,
+			CrossVolume:    crossVol,
+		}
+		if collided {
+			op.CollidedFromPath = rawDst
+		}
+
+		for _, comp := range FindCompanions(it.SourcePath, compExts) {
+			rawCompDst := companionDstPath(resolvedDst, comp)
+			if canonicalPathKey(comp.SrcPath) == canonicalPathKey(rawCompDst) {
+				reserved[canonicalPathKey(rawCompDst)] = struct{}{}
+				continue
+			}
+			resCompDst, compCollided := resolveUniquePath(rawCompDst, reserved)
+			pc := PlannedCompanion{
+				MediaID: it.ID,
+				SrcPath: comp.SrcPath,
+				DstPath: resCompDst,
+			}
+			if compCollided {
+				pc.CollidedFromPath = rawCompDst
+				plan.Collisions = append(plan.Collisions, CollisionInfo{
+					MediaID:     it.ID,
+					OriginalDst: rawCompDst,
+					ResolvedDst: resCompDst,
+					IsCompanion: true,
+					SourcePath:  comp.SrcPath,
+				})
+			}
+			op.Companions = append(op.Companions, pc)
+			plan.TotalCompanions++
+		}
+
+		plan.Operations = append(plan.Operations, op)
+		plan.TotalFiles++
+		plan.TotalBytes += it.SizeBytes
+
+		fsSummary := plan.ByFolder[relFolder]
+		fsSummary.RelFolder = relFolder
+		fsSummary.FileCount++
+		fsSummary.TotalBytes += it.SizeBytes
+		plan.ByFolder[relFolder] = fsSummary
+	}
+
+	return plan, nil
+}
+
+// PlanQuarantine builds a collision-free plan to move selected non-keeper
+// duplicate media items (and their companion sidecars) into <destination>/_Duplicates/.
+func PlanQuarantine(
+	ctx context.Context,
+	r *repo.Repo,
+	ws db.Workspace,
+	mediaIDs []string,
+	companionExts []string,
+) (QuarantinePlan, error) {
+	if strings.TrimSpace(ws.DestinationPath) == "" {
+		return QuarantinePlan{}, fmt.Errorf("fsops: workspace destination_path is empty")
+	}
+	absDest, err := filepath.Abs(ws.DestinationPath)
+	if err != nil {
+		absDest = filepath.Clean(ws.DestinationPath)
+	}
+	if len(companionExts) == 0 {
+		companionExts = DefaultCompanionExtensions
+	}
+
+	quarantineDir := filepath.Join(absDest, "_Duplicates")
+	plan := QuarantinePlan{
+		WorkspaceID:   ws.ID,
+		QuarantineDir: quarantineDir,
+	}
+
+	reserved := make(map[string]struct{})
+	seenMedia := make(map[string]struct{}, len(mediaIDs))
+	for _, mid := range mediaIDs {
+		if _, dup := seenMedia[mid]; dup {
+			continue
+		}
+		seenMedia[mid] = struct{}{}
+
+		it, err := r.GetMediaItem(ctx, mid)
+		if err != nil {
+			return QuarantinePlan{}, fmt.Errorf("fsops: lookup quarantine media %q: %w", mid, err)
+		}
+		if it.IsDestinationExisting || it.Status != db.MediaStatusActive {
+			// Never quarantine read-only organized destination files or already-quarantined items.
+			continue
+		}
+
+		rawDst := filepath.Join(quarantineDir, it.Filename)
+		resolvedDst, collided := resolveUniquePath(rawDst, reserved)
+		if collided {
+			plan.Collisions = append(plan.Collisions, CollisionInfo{
+				MediaID:     it.ID,
+				OriginalDst: rawDst,
+				ResolvedDst: resolvedDst,
+				SourcePath:  it.SourcePath,
+			})
+		}
+
+		op := PlannedOp{
+			MediaID:        it.ID,
+			SrcPath:        it.SourcePath,
+			DstPath:        resolvedDst,
+			RelFolder:      "_Duplicates",
+			SizeBytes:      it.SizeBytes,
+			ExpectedXXHash: it.XXHash64,
+			CrossVolume:    isCrossVolume(it.SourcePath, resolvedDst),
+		}
+		if collided {
+			op.CollidedFromPath = rawDst
+		}
+
+		for _, comp := range FindCompanions(it.SourcePath, companionExts) {
+			rawCompDst := companionDstPath(resolvedDst, comp)
+			resCompDst, compCollided := resolveUniquePath(rawCompDst, reserved)
+			pc := PlannedCompanion{
+				MediaID: it.ID,
+				SrcPath: comp.SrcPath,
+				DstPath: resCompDst,
+			}
+			if compCollided {
+				pc.CollidedFromPath = rawCompDst
+				plan.Collisions = append(plan.Collisions, CollisionInfo{
+					MediaID:     it.ID,
+					OriginalDst: rawCompDst,
+					ResolvedDst: resCompDst,
+					IsCompanion: true,
+					SourcePath:  comp.SrcPath,
+				})
+			}
+			op.Companions = append(op.Companions, pc)
+			plan.TotalCompanions++
+		}
+
+		plan.Operations = append(plan.Operations, op)
+		plan.TotalFiles++
+		plan.TotalBytes += it.SizeBytes
+	}
+
+	return plan, nil
+}
+
+// resolveUniquePath checks both existing files on disk and the in-memory reserved
+// set, returning candidate (or "stem (1).ext", "stem (2).ext", ...) and whether
+// a collision occurred.
+func resolveUniquePath(dstPath string, reserved map[string]struct{}) (string, bool) {
+	dir := filepath.Dir(dstPath)
+	base := filepath.Base(dstPath)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+
+	cand := dstPath
+	collided := false
+	for idx := 1; ; idx++ {
+		key := canonicalPathKey(cand)
+		_, inPlan := reserved[key]
+		_, onDiskErr := os.Stat(cand)
+		onDisk := onDiskErr == nil
+		if !inPlan && !onDisk {
+			reserved[key] = struct{}{}
+			return cand, collided
+		}
+		collided = true
+		cand = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
+	}
+}
+
+func canonicalPathKey(p string) string {
+	clean := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func isCrossVolume(src, dst string) bool {
+	if runtime.GOOS == "windows" {
+		v1 := strings.ToLower(filepath.VolumeName(src))
+		v2 := strings.ToLower(filepath.VolumeName(dst))
+		return v1 != "" && v2 != "" && v1 != v2
+	}
+	return isCrossDevicePosix(src, dst)
+}
