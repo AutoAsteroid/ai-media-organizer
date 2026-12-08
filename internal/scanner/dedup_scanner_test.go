@@ -110,6 +110,9 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanWorkspace: %v", err)
 	}
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected scan errors: %+v", res.Errors)
+	}
 	if res.TotalDiscovered != 5 || res.ProcessedCount != 5 {
 		t.Fatalf("expected 5 discovered & processed, got %+v", res)
 	}

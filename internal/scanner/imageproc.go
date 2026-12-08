@@ -91,11 +91,13 @@ func EnsureImageThumbnail(img image.Image, thumbDir, xxhash string, maxDim, qual
 	}
 
 	resized := resizeToMaxDim(img, maxDim)
-	tmpPath := thumbPath + ".tmp"
-	f, err := os.Create(tmpPath)
+	// Use a unique temp file per goroutine so parallel workers hashing exact-duplicate
+	// files never race on the same temp path or Windows rename target.
+	f, err := os.CreateTemp(thumbDir, xxhash+".*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("scanner: create thumb %q: %w", thumbPath, err)
 	}
+	tmpPath := f.Name()
 	if err := jpeg.Encode(f, resized, &jpeg.Options{Quality: quality}); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
@@ -107,6 +109,10 @@ func EnsureImageThumbnail(img image.Image, thumbDir, xxhash string, maxDim, qual
 	}
 	if err := os.Rename(tmpPath, thumbPath); err != nil {
 		_ = os.Remove(tmpPath)
+		if info, statErr := os.Stat(thumbPath); statErr == nil && info.Size() > 0 {
+			// Another worker finished writing the identical content-addressed thumbnail first.
+			return thumbPath, nil
+		}
 		return "", fmt.Errorf("scanner: commit thumb %q: %w", thumbPath, err)
 	}
 	return thumbPath, nil
