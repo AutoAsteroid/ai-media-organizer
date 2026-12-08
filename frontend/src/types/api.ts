@@ -1,0 +1,280 @@
+export interface FFmpegStatus {
+  available: boolean;
+  ffmpeg_path: string;
+  ffprobe_path: string;
+  version: string;
+  error?: string;
+}
+
+export interface ModelDownloadProgress {
+  phase: "idle" | "checking" | "downloading" | "loading" | "ready" | "error";
+  model_id: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  message: string;
+}
+
+export interface SidecarStatus {
+  status: string;
+  device: string;
+  loaded_model: string;
+  dim: number;
+  cache_dir: string;
+  base_url?: string;
+  active_download?: ModelDownloadProgress;
+}
+
+export interface ModelSpec {
+  id: string;
+  display_name: string;
+  arch: string;
+  pretrained: string;
+  approx_size_mb: number;
+  description: string;
+  recommended: boolean;
+  cached: boolean;
+  loaded: boolean;
+}
+
+export interface SystemHealth {
+  ffmpeg: FFmpegStatus;
+  sidecar_available: boolean;
+  sidecar_status: SidecarStatus;
+  sidecar_error?: string;
+  setup_guide?: string;
+  catalog: ModelSpec[];
+}
+
+export interface WorkspaceDTO {
+  id: string;
+  name: string;
+  source_paths: string[];
+  destination_path: string;
+  index_existing_dest: boolean;
+  apply_mode: "move" | "copy";
+  max_depth: number;
+  w_img: number;
+  w_text: number;
+  min_confidence: number;
+  min_margin: number;
+  perceptual_threshold: number;
+  similarity_percent: number;
+  ai_model: string;
+}
+
+export interface CreateWorkspaceRequest {
+  name: string;
+  source_paths: string[];
+  destination_path: string;
+  index_existing_dest: boolean;
+  apply_mode: "move" | "copy";
+  max_depth: number;
+  ai_model: string;
+}
+
+export interface ScanProgress {
+  phase: string;
+  processed: number;
+  total: number;
+  current: string;
+  error_count: number;
+}
+
+export interface ScanResult {
+  workspace_id: string;
+  total_discovered: number;
+  processed_count: number;
+  by_type: Record<string, number>;
+  exact_groups: number;
+  perceptual_groups: number;
+  ffmpeg: FFmpegStatus;
+  errors?: Array<{ path: string; error: string }>;
+}
+
+export interface EmbedProgress {
+  processed: number;
+  total: number;
+  current: string;
+}
+
+export interface EmbedSummary {
+  embedded_count: number;
+  skipped_cached: number;
+  skipped_docs: number;
+  failed_count: number;
+}
+
+export interface DuplicateMemberDTO {
+  media_id: string;
+  filename: string;
+  source_path: string;
+  media_type: string;
+  is_destination_existing: boolean;
+  size_bytes: number;
+  width: number;
+  height: number;
+  date_iso: string;
+  thumb_url: string;
+  distance_to_keeper: number;
+  decision: "keep" | "quarantine" | "undecided";
+}
+
+export interface DuplicateGroupDTO {
+  id: string;
+  group_type: "exact" | "perceptual";
+  signature_key: string;
+  keeper_media_id: string;
+  resolved: boolean;
+  members: DuplicateMemberDTO[];
+}
+
+export interface FolderDTO {
+  id: string;
+  parent_id: string;
+  name: string;
+  description: string;
+  depth: number;
+  sort_order: number;
+  is_system: boolean;
+  has_text_vec: boolean;
+  has_centroid: boolean;
+  seed_count: number;
+  item_count: number;
+  rel_path: string;
+}
+
+export interface RuleDTO {
+  id: string;
+  folder_id: string;
+  priority: number;
+  enabled: boolean;
+  extensions: string[];
+  filename_regex: string;
+  min_width?: number;
+  max_width?: number;
+  min_height?: number;
+  max_height?: number;
+  date_subfolder_fmt: string;
+}
+
+export interface SaveRuleRequest {
+  workspace_id: string;
+  folder_id: string;
+  priority: number;
+  extensions: string[];
+  filename_regex: string;
+  min_width?: number;
+  max_width?: number;
+  min_height?: number;
+  max_height?: number;
+  date_subfolder_fmt: string;
+}
+
+export interface OrganizerItemDTO {
+  media_id: string;
+  filename: string;
+  extension: string;
+  source_path: string;
+  media_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  date_iso: string;
+  thumb_url: string;
+  folder_id: string;
+  source: "rule" | "ai" | "manual" | "review" | "";
+  confidence: number;
+  margin: number;
+  is_seed: boolean;
+  is_locked: boolean;
+  proposed_rel_path: string;
+  has_embedding: boolean;
+}
+
+export interface ClassifyRequest {
+  w_img: number;
+  w_text: number;
+  min_confidence: number;
+  min_margin: number;
+  max_depth: number;
+}
+
+export interface WorkspaceViewDTO {
+  workspace: WorkspaceDTO;
+  folders: FolderDTO[];
+  rules: RuleDTO[];
+  items: OrganizerItemDTO[];
+  by_source: Record<string, number>;
+  total_items: number;
+}
+
+export interface CollisionInfo {
+  media_id: string;
+  original_dst: string;
+  resolved_dst: string;
+  is_companion: boolean;
+  source_path: string;
+}
+
+export interface DryRunPlan {
+  workspace_id: string;
+  mode: "move" | "copy";
+  destination_path: string;
+  total_files: number;
+  total_companions: number;
+  total_bytes: number;
+  cross_volume_count: number;
+  by_folder: Record<string, { rel_folder: string; file_count: number; total_bytes: number }>;
+  collisions?: CollisionInfo[];
+}
+
+export interface ApplyBatch {
+  ID: string;
+  WorkspaceID: string;
+  BatchType: "apply" | "quarantine" | "purge";
+  ApplyMode: string;
+  Status: "in_progress" | "applied" | "undone" | "partial";
+  TotalOps: number;
+  SucceededOps: number;
+  FailedOps: number;
+  CreatedAt: string;
+  UndoneAt?: string;
+}
+
+export interface BatchResult {
+  batch: ApplyBatch;
+  succeeded: number;
+  failed: number;
+  errors?: Array<{ path: string; error: string }>;
+}
+
+export interface PurgeResult {
+  batch: ApplyBatch;
+  purged_files: number;
+  freed_bytes: number;
+  failed: number;
+}
+
+export interface UndoItemReport {
+  op_id: string;
+  op_type: string;
+  is_companion: boolean;
+  src_path: string;
+  dst_path: string;
+  status: string;
+  reason?: string;
+}
+
+export interface UndoSummary {
+  batch_id: string;
+  batch_type: string;
+  status: string;
+  total_ops: number;
+  undone_ops: number;
+  skipped_missing: number;
+  skipped_modified: number;
+  skipped_conflict: number;
+  failed_ops: number;
+  items?: UndoItemReport[];
+}

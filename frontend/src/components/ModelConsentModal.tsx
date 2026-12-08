@@ -1,0 +1,204 @@
+import { useEffect, useState } from "react";
+import { CheckCircle2, Cpu, Download, Terminal, X } from "lucide-react";
+import { backend, formatBytes, subscribeEvent } from "../lib/bridge";
+import type { ModelDownloadProgress, ModelSpec, SystemHealth } from "../types/api";
+
+interface Props {
+  open: boolean;
+  health: SystemHealth | null;
+  selectedModelId: string;
+  onSelectModel: (modelID: string) => void;
+  onModelReady: () => void;
+  onClose: () => void;
+}
+
+export function ModelConsentModal({
+  open,
+  health,
+  selectedModelId,
+  onSelectModel,
+  onModelReady,
+  onClose,
+}: Props) {
+  const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const unsub = subscribeEvent<ModelDownloadProgress>("model:download", (ev) => {
+      setProgress(ev);
+      if (ev.phase === "ready") {
+        setDownloading(false);
+        onModelReady();
+      } else if (ev.phase === "error") {
+        setDownloading(false);
+        setError(ev.message || "Download failed");
+      }
+    });
+    return unsub;
+  }, [onModelReady]);
+
+  if (!open || !health) return null;
+
+  const catalog: ModelSpec[] = health.catalog || [];
+  const selected = catalog.find((m) => m.id === selectedModelId) ?? catalog[0];
+
+  const handleLoadOrDownload = async (allowDownload: boolean) => {
+    if (!selected) return;
+    setError("");
+    setDownloading(true);
+    setProgress({
+      phase: allowDownload ? "downloading" : "checking",
+      model_id: selected.id,
+      downloaded_bytes: 0,
+      total_bytes: selected.approx_size_mb * 1024 * 1024,
+      percent: 5,
+      message: allowDownload
+        ? `Downloading ${selected.display_name} (~${selected.approx_size_mb} MB)...`
+        : `Checking local cache for ${selected.id}...`,
+    });
+
+    try {
+      await backend().EnsureModel(selected.id, allowDownload);
+      setDownloading(false);
+      onModelReady();
+    } catch (e) {
+      setDownloading(false);
+      setError(String(e));
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+        <div className="mb-4 flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Local AI Sidecar &amp; Public Models</h2>
+            <p className="text-xs text-slate-400">
+              No model weights are bundled in the app binary. Models are downloaded to your local cache only with your consent.
+            </p>
+          </div>
+          <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {!health.sidecar_available && (
+          <div className="mb-4 rounded-lg border border-amber-700/60 bg-amber-950/40 p-3.5 text-xs text-amber-200">
+            <div className="mb-1 flex items-center gap-1.5 font-semibold text-amber-300">
+              <Terminal className="h-4 w-4" /> Python Sidecar Not Ready
+            </div>
+            {health.sidecar_error && <p className="mb-2 text-amber-300/90">{health.sidecar_error}</p>}
+            {health.setup_guide && (
+              <pre className="overflow-x-auto rounded bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300">
+                {health.setup_guide}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {health.sidecar_available && (
+          <div className="mb-4 flex items-center justify-between rounded-lg border border-emerald-800/50 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
+            <span className="flex items-center gap-1.5">
+              <Cpu className="h-4 w-4 text-emerald-400" />
+              Sidecar connected • Device: <strong className="uppercase">{health.sidecar_status.device}</strong>
+            </span>
+            {health.sidecar_status.loaded_model && (
+              <span>
+                Loaded: <strong>{health.sidecar_status.loaded_model}</strong>
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-2">
+          {catalog.map((m) => {
+            const active = selected?.id === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onSelectModel(m.id)}
+                className={`w-full rounded-lg border p-3 text-left transition ${
+                  active
+                    ? "border-indigo-500 bg-indigo-950/30"
+                    : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-white">{m.display_name}</span>
+                    {m.recommended && (
+                      <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                        Recommended
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-slate-400">~{m.approx_size_mb} MB</span>
+                    {m.loaded ? (
+                      <span className="flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-300">
+                        <CheckCircle2 className="h-3 w-3" /> Loaded
+                      </span>
+                    ) : m.cached ? (
+                      <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-sky-300">Cached</span>
+                    ) : (
+                      <span className="rounded-full bg-slate-800 px-2 py-0.5 text-slate-300">Not downloaded</span>
+                    )}
+                  </div>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">{m.description}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {(downloading || (progress && progress.phase !== "idle")) && (
+          <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950 p-3">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="text-slate-200">{progress?.message || "Preparing model..."}</span>
+              <span className="font-mono text-indigo-300">{Math.round(progress?.percent ?? 0)}%</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full bg-indigo-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(4, progress?.percent ?? 0))}%` }}
+              />
+            </div>
+            {progress && progress.total_bytes > 0 && (
+              <p className="mt-1 text-[11px] text-slate-400">
+                {formatBytes(progress.downloaded_bytes)} / {formatBytes(progress.total_bytes)}
+              </p>
+            )}
+          </div>
+        )}
+
+        {error && <p className="mt-3 rounded-lg bg-rose-950/60 px-3 py-2 text-xs text-rose-300">{error}</p>}
+
+        <div className="mt-6 flex items-center justify-end gap-2">
+          <button onClick={onClose} className="rounded-lg px-4 py-2 text-sm text-slate-300 hover:bg-slate-800">
+            Close
+          </button>
+          {selected && !selected.cached && !selected.loaded ? (
+            <button
+              disabled={downloading || !health.sidecar_available}
+              onClick={() => handleLoadOrDownload(true)}
+              className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {downloading ? "Downloading..." : `I Consent — Download & Load (~${selected.approx_size_mb} MB)`}
+            </button>
+          ) : (
+            <button
+              disabled={downloading || !health.sidecar_available}
+              onClick={() => handleLoadOrDownload(false)}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {selected?.loaded ? "Model Ready" : "Load from Local Cache"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

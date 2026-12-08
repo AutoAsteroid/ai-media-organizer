@@ -1,0 +1,375 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Cpu,
+  FolderPlus,
+  History,
+  LayoutGrid,
+  Play,
+  ScanSearch,
+  Sparkles,
+  CopyCheck,
+} from "lucide-react";
+import { backend, hasWailsBridge, subscribeEvent } from "./lib/bridge";
+import type {
+  DuplicateGroupDTO,
+  EmbedProgress,
+  ScanProgress,
+  SystemHealth,
+  WorkspaceDTO,
+  WorkspaceViewDTO,
+} from "./types/api";
+import { WorkspaceSetupModal } from "./components/WorkspaceSetupModal";
+import { ModelConsentModal } from "./components/ModelConsentModal";
+import { DuplicatesTab } from "./components/DuplicatesTab";
+import { OrganizerSplitPane } from "./components/OrganizerSplitPane";
+import { DryRunAndHistoryModal } from "./components/DryRunAndHistoryModal";
+
+export default function App() {
+  const [health, setHealth] = useState<SystemHealth | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceDTO[]>([]);
+  const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
+  const [view, setView] = useState<WorkspaceViewDTO | null>(null);
+  const [dupGroups, setDupGroups] = useState<DuplicateGroupDTO[]>([]);
+  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates">("organizer");
+
+  const [showNewWS, setShowNewWS] = useState(false);
+  const [showModelModal, setShowModelModal] = useState(false);
+  const [applyModalTab, setApplyModalTab] = useState<"apply" | "history" | null>(null);
+
+  const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
+  const [embedProg, setEmbedProg] = useState<EmbedProgress | null>(null);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [selectedModelID, setSelectedModelID] = useState("ViT-B-32");
+
+  const refreshHealthAndWorkspaces = useCallback(async () => {
+    if (!hasWailsBridge()) return;
+    const [h, wsList] = await Promise.all([backend().GetSystemHealth(), backend().ListWorkspaces()]);
+    setHealth(h);
+    setWorkspaces(wsList || []);
+    if (!activeWS && wsList && wsList.length > 0) {
+      setActiveWS(wsList[0]);
+      setSelectedModelID(wsList[0].ai_model || "ViT-B-32");
+    }
+  }, [activeWS]);
+
+  const refreshWorkspaceData = useCallback(async (wsID: string) => {
+    if (!hasWailsBridge() || !wsID) return;
+    const [v, g] = await Promise.all([
+      backend().GetWorkspaceView(wsID),
+      backend().GetDuplicateGroups(wsID, ""),
+    ]);
+    setView(v);
+    setDupGroups(g || []);
+  }, []);
+
+  useEffect(() => {
+    void refreshHealthAndWorkspaces();
+  }, [refreshHealthAndWorkspaces]);
+
+  useEffect(() => {
+    if (activeWS) {
+      void refreshWorkspaceData(activeWS.id);
+    }
+  }, [activeWS, refreshWorkspaceData]);
+
+  useEffect(() => {
+    const u1 = subscribeEvent<ScanProgress>("scan:progress", (p) => {
+      setScanProg(p.phase === "done" ? null : p);
+    });
+    const u2 = subscribeEvent<EmbedProgress>("embed:progress", (p) => {
+      setEmbedProg(p.processed >= p.total && p.total > 0 ? null : p);
+    });
+    const u3 = subscribeEvent("sidecar:status", () => {
+      void refreshHealthAndWorkspaces();
+    });
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [refreshHealthAndWorkspaces]);
+
+  const handleScan = async () => {
+    if (!activeWS) return;
+    setStatusMsg("");
+    try {
+      const res = await backend().ScanWorkspace(activeWS.id);
+      setStatusMsg(
+        `Scanned ${res.processed_count} file(s): ${res.exact_groups} exact & ${res.perceptual_groups} perceptual duplicate group(s).`,
+      );
+      await refreshWorkspaceData(activeWS.id);
+    } catch (e) {
+      setStatusMsg(`Scan error: ${String(e)}`);
+    } finally {
+      setScanProg(null);
+    }
+  };
+
+  const handleEmbedAndSort = async () => {
+    if (!activeWS) return;
+    setStatusMsg("");
+    const modelID = selectedModelID || activeWS.ai_model || "ViT-B-32";
+    const h = await backend().GetSystemHealth();
+    setHealth(h);
+    const modelSpec = h.catalog.find((m) => m.id === modelID);
+
+    // Gate uncached model downloads behind explicit user consent modal.
+    if (!h.sidecar_available || (modelSpec && !modelSpec.cached && !modelSpec.loaded)) {
+      setShowModelModal(true);
+      return;
+    }
+
+    try {
+      const sum = await backend().EmbedWorkspace(activeWS.id, modelID, false);
+      const updatedView = await backend().ClassifyWorkspace(activeWS.id, {
+        w_img: activeWS.w_img,
+        w_text: activeWS.w_text,
+        min_confidence: activeWS.min_confidence,
+        min_margin: activeWS.min_margin,
+        max_depth: activeWS.max_depth || 4,
+      });
+      setView(updatedView);
+      setStatusMsg(`Embedded ${sum.embedded_count} item(s) (${sum.skipped_cached} cached, ${sum.skipped_docs} rule-only docs).`);
+    } catch (e) {
+      if (String(e).toLowerCase().includes("consent")) {
+        setShowModelModal(true);
+      } else {
+        setStatusMsg(`AI Embed error: ${String(e)}`);
+      }
+    } finally {
+      setEmbedProg(null);
+    }
+  };
+
+  const handleSimilarityChange = async (pct: number) => {
+    if (!activeWS) return;
+    setActiveWS({ ...activeWS, similarity_percent: pct });
+    const updated = await backend().RecomputePerceptualDuplicates(activeWS.id, pct);
+    const exactOnly = dupGroups.filter((g) => g.group_type === "exact");
+    setDupGroups([...exactOnly, ...(updated || [])]);
+  };
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Top Toolbar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-2.5">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 font-semibold text-white">
+            <Sparkles className="h-5 w-5 text-indigo-400" />
+            <span>AI Media Organizer</span>
+          </div>
+
+          <select
+            value={activeWS?.id || ""}
+            onChange={(e) => {
+              const found = workspaces.find((w) => w.id === e.target.value) || null;
+              setActiveWS(found);
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+          >
+            {workspaces.length === 0 && <option value="">No workspace yet</option>}
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            onClick={() => setShowNewWS(true)}
+            className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <FolderPlus className="h-3.5 w-3.5" /> New Workspace
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowModelModal(true)}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+              health?.sidecar_available
+                ? "border-emerald-700/60 bg-emerald-950/30 text-emerald-300"
+                : "border-amber-700/60 bg-amber-950/30 text-amber-300"
+            }`}
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            {health?.sidecar_available
+              ? `AI: ${health.sidecar_status.loaded_model || selectedModelID} (${health.sidecar_status.device.toUpperCase()})`
+              : "Setup AI Model"}
+          </button>
+
+          {activeWS && (
+            <>
+              <button
+                onClick={handleScan}
+                className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+              >
+                <ScanSearch className="h-3.5 w-3.5" /> Scan
+              </button>
+              <button
+                onClick={handleEmbedAndSort}
+                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                <Sparkles className="h-3.5 w-3.5" /> AI Sort
+              </button>
+              <button
+                onClick={() => setApplyModalTab("apply")}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                <Play className="h-3.5 w-3.5" /> Dry-Run &amp; Apply
+              </button>
+              <button
+                onClick={() => setApplyModalTab("history")}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <History className="h-3.5 w-3.5" /> Undo
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* Health / Progress Banners */}
+      {health && !health.ffmpeg.available && (
+        <div className="flex items-center gap-2 border-b border-amber-800/50 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+          <span>
+            <strong>ffmpeg not found on PATH:</strong> Images, GIFs, and documents still work normally, while video thumbnails and 3-keyframe AI sorting will be skipped.
+          </span>
+        </div>
+      )}
+
+      {(scanProg || embedProg) && (
+        <div className="border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs">
+          {scanProg && (
+            <div className="flex items-center gap-3">
+              <span className="text-indigo-300">Scanning ({scanProg.phase}): {scanProg.current}</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full bg-indigo-500 transition-all"
+                  style={{ width: `${scanProg.total ? (scanProg.processed / scanProg.total) * 100 : 15}%` }}
+                />
+              </div>
+              <span className="font-mono text-slate-400">
+                {scanProg.processed}/{scanProg.total}
+              </span>
+            </div>
+          )}
+          {embedProg && (
+            <div className="flex items-center gap-3">
+              <span className="text-emerald-300">Embedding media...</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full bg-emerald-500 transition-all"
+                  style={{ width: `${embedProg.total ? (embedProg.processed / embedProg.total) * 100 : 15}%` }}
+                />
+              </div>
+              <span className="font-mono text-slate-400">
+                {embedProg.processed}/{embedProg.total}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="border-b border-slate-800 bg-slate-900/60 px-4 py-1.5 text-xs text-slate-300">{statusMsg}</div>
+      )}
+
+      {/* Sub-navigation Tabs */}
+      {activeWS && (
+        <div className="flex items-center gap-2 border-b border-slate-800 bg-slate-900/40 px-4 py-1.5">
+          <button
+            onClick={() => setActiveTab("organizer")}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ${
+              activeTab === "organizer" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" /> Virtual Organizer ({view?.total_items || 0})
+          </button>
+          <button
+            onClick={() => setActiveTab("duplicates")}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ${
+              activeTab === "duplicates" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <CopyCheck className="h-3.5 w-3.5" /> Duplicates Review ({dupGroups.length})
+          </button>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-hidden">
+        {!activeWS ? (
+          <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+            <Sparkles className="mb-3 h-10 w-10 text-indigo-400" />
+            <h1 className="text-xl font-semibold text-white">Welcome to Local AI Media Organizer</h1>
+            <p className="mt-2 max-w-md text-sm text-slate-400">
+              Create a workspace to scan messy folders, deduplicate exact &amp; perceptual matches, and preview AI sorting safely before touching disk.
+            </p>
+            <div className="mt-5 flex gap-3">
+              <button
+                onClick={() => setShowNewWS(true)}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+              >
+                Create First Workspace
+              </button>
+              <button
+                onClick={() => setShowModelModal(true)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800"
+              >
+                Check AI Models
+              </button>
+            </div>
+          </div>
+        ) : activeTab === "duplicates" ? (
+          <DuplicatesTab
+            workspaceID={activeWS.id}
+            groups={dupGroups}
+            similarityPercent={activeWS.similarity_percent || 90}
+            onRefresh={() => void refreshWorkspaceData(activeWS.id)}
+            onSimilarityChange={(pct) => void handleSimilarityChange(pct)}
+          />
+        ) : view ? (
+          <OrganizerSplitPane
+            view={view}
+            onViewChange={setView}
+            onRefresh={() => void refreshWorkspaceData(activeWS.id)}
+          />
+        ) : null}
+      </main>
+
+      <WorkspaceSetupModal
+        open={showNewWS}
+        catalog={health?.catalog || []}
+        onClose={() => setShowNewWS(false)}
+        onCreated={(ws) => {
+          setWorkspaces([ws, ...workspaces]);
+          setActiveWS(ws);
+          setSelectedModelID(ws.ai_model || "ViT-B-32");
+        }}
+      />
+
+      <ModelConsentModal
+        open={showModelModal}
+        health={health}
+        selectedModelId={selectedModelID}
+        onSelectModel={setSelectedModelID}
+        onModelReady={() => void refreshHealthAndWorkspaces()}
+        onClose={() => setShowModelModal(false)}
+      />
+
+      {activeWS && (
+        <DryRunAndHistoryModal
+          open={applyModalTab !== null}
+          initialTab={applyModalTab || "apply"}
+          workspaceID={activeWS.id}
+          defaultMode={activeWS.apply_mode || "move"}
+          onClose={() => setApplyModalTab(null)}
+          onAppliedOrUndone={() => void refreshWorkspaceData(activeWS.id)}
+        />
+      )}
+    </div>
+  );
+}

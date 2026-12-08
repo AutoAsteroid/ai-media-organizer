@@ -1,0 +1,293 @@
+import { useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, History, Play, RotateCcw, X } from "lucide-react";
+import { backend, formatBytes } from "../lib/bridge";
+import type { ApplyBatch, DryRunPlan, UndoSummary } from "../types/api";
+
+interface Props {
+  open: boolean;
+  initialTab: "apply" | "history";
+  workspaceID: string;
+  defaultMode: "move" | "copy";
+  onClose: () => void;
+  onAppliedOrUndone: () => void;
+}
+
+export function DryRunAndHistoryModal({
+  open,
+  initialTab,
+  workspaceID,
+  defaultMode,
+  onClose,
+  onAppliedOrUndone,
+}: Props) {
+  const [tab, setTab] = useState<"apply" | "history">(initialTab);
+  const [mode, setMode] = useState<"move" | "copy">(defaultMode);
+  const [skipReview, setSkipReview] = useState(false);
+  const [plan, setPlan] = useState<DryRunPlan | null>(null);
+  const [batches, setBatches] = useState<ApplyBatch[]>([]);
+  const [undoReport, setUndoReport] = useState<UndoSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (!open || !workspaceID) return;
+    setMessage("");
+    setUndoReport(null);
+    void (async () => {
+      try {
+        const [p, b] = await Promise.all([
+          backend().PlanApply(workspaceID, mode, skipReview),
+          backend().ListBatches(workspaceID),
+        ]);
+        setPlan(p);
+        setBatches(b || []);
+      } catch (e) {
+        setMessage(String(e));
+      }
+    })();
+  }, [open, workspaceID, mode, skipReview]);
+
+  if (!open) return null;
+
+  const handleApply = async () => {
+    setBusy(true);
+    setMessage("");
+    try {
+      const res = await backend().ExecuteApply(workspaceID, mode, skipReview);
+      setMessage(`Applied ${res.succeeded} file/companion operation(s) (${res.failed} failed). Batch ${res.batch.ID.slice(0, 8)} logged.`);
+      const b = await backend().ListBatches(workspaceID);
+      setBatches(b || []);
+      onAppliedOrUndone();
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndo = async (batchID: string) => {
+    setBusy(true);
+    setMessage("");
+    try {
+      const sum = await backend().UndoBatch(workspaceID, batchID);
+      setUndoReport(sum);
+      const b = await backend().ListBatches(workspaceID);
+      setBatches(b || []);
+      onAppliedOrUndone();
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setTab("apply")}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                tab === "apply" ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <Play className="h-3.5 w-3.5" /> Dry-Run &amp; Apply
+            </button>
+            <button
+              onClick={() => setTab("history")}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                tab === "history" ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" /> Batch Undo History ({batches.length})
+            </button>
+          </div>
+          <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm">
+          {message && (
+            <div className="rounded-lg border border-indigo-700/60 bg-indigo-950/40 px-3 py-2 text-xs text-indigo-200">
+              {message}
+            </div>
+          )}
+
+          {tab === "apply" && plan && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
+                <div className="flex items-center gap-3">
+                  <span className="text-slate-400">Apply Mode:</span>
+                  <button
+                    onClick={() => setMode("move")}
+                    className={`rounded px-2.5 py-1 font-medium ${mode === "move" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                  >
+                    Move (Default)
+                  </button>
+                  <button
+                    onClick={() => setMode("copy")}
+                    className={`rounded px-2.5 py-1 font-medium ${mode === "copy" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                  >
+                    Copy
+                  </button>
+                </div>
+
+                <label className="flex items-center gap-2 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={skipReview}
+                    onChange={(e) => setSkipReview(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-indigo-500"
+                  />
+                  Leave _Review items in source
+                </label>
+              </div>
+
+              <div className="grid grid-cols-4 gap-3 text-center">
+                <StatBox label="Media Files" value={String(plan.total_files)} />
+                <StatBox label="Companions (.xmp/.aae)" value={String(plan.total_companions)} />
+                <StatBox label="Total Size" value={formatBytes(plan.total_bytes)} />
+                <StatBox label="Auto-Renames" value={String(plan.collisions?.length || 0)} highlight={(plan.collisions?.length || 0) > 0} />
+              </div>
+
+              {plan.cross_volume_count > 0 && (
+                <div className="flex items-center gap-2 rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                  {plan.cross_volume_count} file(s) cross drive/volume boundaries and will use copy + xxHash64 verify + remove.
+                </div>
+              )}
+
+              <div>
+                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Destination Breakdown</h4>
+                <div className="max-h-44 overflow-y-auto rounded-lg border border-slate-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-950 text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">Folder</th>
+                        <th className="px-3 py-2 text-right">Files</th>
+                        <th className="px-3 py-2 text-right">Size</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {Object.values(plan.by_folder).map((row) => (
+                        <tr key={row.rel_folder}>
+                          <td className="px-3 py-1.5 font-mono text-slate-200">{row.rel_folder}</td>
+                          <td className="px-3 py-1.5 text-right text-slate-300">{row.file_count}</td>
+                          <td className="px-3 py-1.5 text-right text-slate-400">{formatBytes(row.total_bytes)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {plan.collisions && plan.collisions.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
+                    Filename Collisions (Auto-Renamed)
+                  </h4>
+                  <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-amber-800/50 bg-amber-950/20 p-2.5 text-xs">
+                    {plan.collisions.map((c, idx) => (
+                      <div key={idx} className="truncate font-mono text-amber-200">
+                        {c.original_dst} → <strong className="text-white">{c.resolved_dst}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "history" && (
+            <div className="space-y-3">
+              {undoReport && (
+                <div className="rounded-lg border border-emerald-700/60 bg-emerald-950/30 p-3 text-xs text-emerald-200">
+                  <div className="mb-1 flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    Undo Summary ({undoReport.status}): {undoReport.undone_ops} reverted
+                  </div>
+                  {(undoReport.skipped_missing > 0 || undoReport.skipped_modified > 0 || undoReport.skipped_conflict > 0) && (
+                    <p className="text-amber-300">
+                      Skipped safely — Missing: {undoReport.skipped_missing}, Modified externally: {undoReport.skipped_modified}, Source conflict: {undoReport.skipped_conflict}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {batches.length === 0 ? (
+                <p className="py-10 text-center text-xs text-slate-500">No batches have been executed yet.</p>
+              ) : (
+                batches.map((b) => {
+                  const canUndo = b.BatchType !== "purge" && b.Status !== "undone";
+                  return (
+                    <div key={b.ID} className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold uppercase text-white">{b.BatchType}</span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{b.ApplyMode}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                              b.Status === "undone"
+                                ? "bg-slate-700 text-slate-300"
+                                : b.Status === "partial"
+                                  ? "bg-amber-600/30 text-amber-300"
+                                  : "bg-emerald-600/30 text-emerald-300"
+                            }`}
+                          >
+                            {b.Status}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-400">
+                          {new Date(b.CreatedAt).toLocaleString()} • {b.SucceededOps}/{b.TotalOps} ops
+                        </p>
+                      </div>
+                      <button
+                        disabled={busy || !canUndo}
+                        onClick={() => handleUndo(b.ID)}
+                        className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {b.Status === "undone" ? "Undone" : "Undo Batch"}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+          <button onClick={onClose} className="rounded-lg px-4 py-2 text-xs text-slate-300 hover:bg-slate-800">
+            Close
+          </button>
+          {tab === "apply" && (
+            <button
+              disabled={busy || !plan || plan.total_files === 0}
+              onClick={handleApply}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {busy ? "Applying..." : `Apply Changes (${plan?.total_files || 0} files)`}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StatBox({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
+  return (
+    <div className={`rounded-lg border p-2.5 ${highlight ? "border-amber-700/60 bg-amber-950/30" : "border-slate-800 bg-slate-950"}`}>
+      <p className="text-[11px] text-slate-400">{label}</p>
+      <p className={`mt-0.5 text-base font-semibold ${highlight ? "text-amber-300" : "text-white"}`}>{value}</p>
+    </div>
+  );
+}

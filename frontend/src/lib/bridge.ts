@@ -1,0 +1,97 @@
+import type {
+  ApplyBatch,
+  BatchResult,
+  ClassifyRequest,
+  CreateWorkspaceRequest,
+  DryRunPlan,
+  DuplicateGroupDTO,
+  EmbedSummary,
+  FolderDTO,
+  ModelDownloadProgress,
+  PurgeResult,
+  RuleDTO,
+  SaveRuleRequest,
+  ScanResult,
+  SidecarStatus,
+  SystemHealth,
+  UndoSummary,
+  WorkspaceDTO,
+  WorkspaceViewDTO,
+} from "../types/api";
+
+interface WailsServiceBinding {
+  PickDirectory(title: string): Promise<string>;
+  EnsureSidecarStarted(): Promise<SidecarStatus>;
+  GetSystemHealth(): Promise<SystemHealth>;
+  EnsureModel(modelID: string, allowDownload: boolean): Promise<void>;
+  GetModelDownloadStatus(): Promise<ModelDownloadProgress>;
+  ListWorkspaces(): Promise<WorkspaceDTO[]>;
+  CreateWorkspace(req: CreateWorkspaceRequest): Promise<WorkspaceDTO>;
+  UpdateWorkspace(dto: WorkspaceDTO): Promise<WorkspaceDTO>;
+  DeleteWorkspace(workspaceID: string): Promise<void>;
+  ScanWorkspace(workspaceID: string): Promise<ScanResult>;
+  EmbedWorkspace(workspaceID: string, modelID: string, allowDownload: boolean): Promise<EmbedSummary>;
+  GetDuplicateGroups(workspaceID: string, groupType: string): Promise<DuplicateGroupDTO[]>;
+  RecomputePerceptualDuplicates(workspaceID: string, similarityPercent: number): Promise<DuplicateGroupDTO[]>;
+  SetDuplicateMemberDecision(groupID: string, mediaID: string, decision: string): Promise<void>;
+  QuarantineDuplicates(workspaceID: string, mediaIDs: string[]): Promise<BatchResult>;
+  PurgeQuarantine(workspaceID: string, confirmed: boolean): Promise<PurgeResult>;
+  GetWorkspaceView(workspaceID: string): Promise<WorkspaceViewDTO>;
+  CreateFolder(workspaceID: string, parentID: string, name: string, description: string): Promise<FolderDTO>;
+  RenameFolder(workspaceID: string, folderID: string, name: string, description: string): Promise<void>;
+  DeleteFolder(workspaceID: string, folderID: string): Promise<void>;
+  ImportDestinationTree(workspaceID: string, maxDepth: number, seedFromExisting: boolean): Promise<unknown>;
+  CreateRule(req: SaveRuleRequest): Promise<RuleDTO>;
+  DeleteRule(workspaceID: string, ruleID: string): Promise<void>;
+  ClassifyWorkspace(workspaceID: string, req: ClassifyRequest): Promise<WorkspaceViewDTO>;
+  AssignManual(workspaceID: string, mediaID: string, folderID: string, markAsSeed: boolean, req: ClassifyRequest): Promise<WorkspaceViewDTO>;
+  PlanApply(workspaceID: string, mode: string, skipReview: boolean): Promise<DryRunPlan>;
+  ExecuteApply(workspaceID: string, mode: string, skipReview: boolean): Promise<BatchResult>;
+  ListBatches(workspaceID: string): Promise<ApplyBatch[]>;
+  UndoBatch(workspaceID: string, batchID: string): Promise<UndoSummary>;
+}
+
+declare global {
+  interface Window {
+    go?: {
+      app?: {
+        Service?: WailsServiceBinding;
+      };
+    };
+    runtime?: {
+      EventsOn(eventName: string, callback: (data: unknown) => void): () => void;
+    };
+  }
+}
+
+export function hasWailsBridge(): boolean {
+  return Boolean(window.go?.app?.Service);
+}
+
+export function backend(): WailsServiceBinding {
+  const svc = window.go?.app?.Service;
+  if (!svc) {
+    throw new Error("Wails desktop bridge is unavailable. Launch via the desktop app or `wails dev`.");
+  }
+  return svc;
+}
+
+export function subscribeEvent<T>(eventName: string, cb: (payload: T) => void): () => void {
+  const fn = window.runtime?.EventsOn;
+  if (!fn) {
+    return () => {};
+  }
+  return fn(eventName, (data) => cb(data as T));
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let val = bytes;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
