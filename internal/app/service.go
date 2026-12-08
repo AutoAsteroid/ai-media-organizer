@@ -495,6 +495,7 @@ func (s *Service) GetDuplicateGroups(workspaceID, groupType string) ([]Duplicate
 				Height:                h,
 				DateISO:               dateStr,
 				ThumbURL:              ThumbURL(workspaceID, it.ThumbPath),
+				MediaURL:              MediaURL(workspaceID, it.ID),
 				DistanceToKeeper:      m.DistanceToKeeper,
 				Decision:              string(m.Decision),
 			})
@@ -641,6 +642,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 			Height:          h,
 			DateISO:         dateStr,
 			ThumbURL:        ThumbURL(ws.ID, it.ThumbPath),
+			MediaURL:        MediaURL(ws.ID, it.ID),
 			FolderID:        fid,
 			Source:          string(a.Source),
 			Confidence:      a.Confidence,

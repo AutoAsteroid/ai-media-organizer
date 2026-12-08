@@ -222,4 +222,18 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	if err != nil || len(modeCView.Items) != 1 || modeCView.Items[0].ProposedRelPath != "Beaches/beach.png" {
 		t.Fatalf("ApplyDiscoveredCategories: %+v err=%v", modeCView.Items, err)
 	}
+
+	// Verify NewAssetHandler serves the full-resolution original PNG at /media/<wsID>/<mediaID>.
+	assetHandler := app.NewAssetHandler(thumbs, store)
+	mediaURL := modeCView.Items[0].MediaURL
+	recMedia := httptest.NewRecorder()
+	assetHandler.ServeHTTP(recMedia, httptest.NewRequest(http.MethodGet, mediaURL, nil))
+	if recMedia.Code != http.StatusOK || recMedia.Body.Len() == 0 {
+		t.Fatalf("expected 200 full-res media at %q, got %d", mediaURL, recMedia.Code)
+	}
+	recWrongWS := httptest.NewRecorder()
+	assetHandler.ServeHTTP(recWrongWS, httptest.NewRequest(http.MethodGet, "/media/other-ws/"+modeCView.Items[0].MediaID, nil))
+	if recWrongWS.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for mismatched workspace ID, got %d", recWrongWS.Code)
+	}
 }

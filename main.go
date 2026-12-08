@@ -61,7 +61,7 @@ func main() {
 		MinHeight: 700,
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
-			Handler: app.NewThumbnailHandler(thumbBase),
+			Handler: app.NewAssetHandler(thumbBase, store),
 		},
 		OnStartup: func(ctx context.Context) {
 			lifecycleCtx = ctx

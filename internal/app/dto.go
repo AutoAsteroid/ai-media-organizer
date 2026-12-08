@@ -58,6 +58,7 @@ type DuplicateMemberDTO struct {
 	Height                int    `json:"height"`
 	DateISO               string `json:"date_iso"`
 	ThumbURL              string `json:"thumb_url"`
+	MediaURL              string `json:"media_url"`
 	DistanceToKeeper      int    `json:"distance_to_keeper"`
 	Decision              string `json:"decision"`
 }
@@ -129,6 +130,7 @@ type OrganizerItemDTO struct {
 	Height          int     `json:"height"`
 	DateISO         string  `json:"date_iso"`
 	ThumbURL        string  `json:"thumb_url"`
+	MediaURL        string  `json:"media_url"`
 	FolderID        string  `json:"folder_id"`
 	Source          string  `json:"source"` // "rule", "ai", "manual", "review", or ""
 	Confidence      float64 `json:"confidence"`

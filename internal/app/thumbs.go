@@ -6,6 +6,9 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
 )
 
 // DefaultThumbBaseDir returns the OS cache directory root for disk-cached thumbnails.
@@ -23,6 +26,82 @@ func ThumbURL(workspaceID, thumbPath string) string {
 		return ""
 	}
 	return "/thumbs/" + workspaceID + "/" + filepath.Base(thumbPath)
+}
+
+// MediaURL returns the safe AssetServer route (/media/<wsID>/<mediaID>) for full-resolution previews.
+func MediaURL(workspaceID, mediaID string) string {
+	if workspaceID == "" || mediaID == "" {
+		return ""
+	}
+	return "/media/" + workspaceID + "/" + mediaID
+}
+
+// NewAssetHandler serves both cached thumbnails (/thumbs/<wsID>/<file>.jpg)
+// and full-resolution scanned media (/media/<wsID>/<mediaID>) over Wails AssetServer.
+func NewAssetHandler(thumbBaseDir string, store *db.Store) http.Handler {
+	thumbHandler := NewThumbnailHandler(thumbBaseDir)
+	var r *repo.Repo
+	if store != nil {
+		r = repo.New(store)
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/thumbs/") {
+			thumbHandler.ServeHTTP(w, req)
+			return
+		}
+		if r == nil || !strings.HasPrefix(req.URL.Path, "/media/") || strings.Contains(req.URL.Path, "..") {
+			http.NotFound(w, req)
+			return
+		}
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			http.NotFound(w, req)
+			return
+		}
+
+		trimmed := strings.TrimPrefix(req.URL.Path, "/media/")
+		cleaned := path.Clean("/" + trimmed)
+		parts := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+		if len(parts) != 2 {
+			http.NotFound(w, req)
+			return
+		}
+		wsID, mediaID := parts[0], parts[1]
+		if !isSafeSegment(wsID) || !isSafeSegment(mediaID) {
+			http.NotFound(w, req)
+			return
+		}
+
+		it, err := r.GetMediaItem(req.Context(), mediaID)
+		if err != nil || it.WorkspaceID != wsID {
+			http.NotFound(w, req)
+			return
+		}
+
+		target := selectPreviewPath(it)
+		if target == "" {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		http.ServeFile(w, req, target)
+	})
+}
+
+func selectPreviewPath(it db.MediaItem) string {
+	// Serve original full-resolution file when browser-renderable and present on disk.
+	switch strings.ToLower(it.Extension) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".mp4", ".webm", ".mov":
+		if info, err := os.Stat(it.SourcePath); err == nil && !info.IsDir() {
+			return it.SourcePath
+		}
+	}
+	if it.ThumbPath != "" {
+		if info, err := os.Stat(it.ThumbPath); err == nil && !info.IsDir() {
+			return it.ThumbPath
+		}
+	}
+	return ""
 }
 
 // NewThumbnailHandler serves cached JPEG thumbnails from thumbBaseDir at
