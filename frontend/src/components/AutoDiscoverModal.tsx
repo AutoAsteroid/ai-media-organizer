@@ -252,7 +252,7 @@ export function AutoDiscoverModal({ open, workspaceID, onClose, onApplied }: Pro
                       {c.sample_thumb_urls && c.sample_thumb_urls.length > 0 && (
                         <div className="mb-2 grid grid-cols-3 gap-1.5">
                           {c.sample_thumb_urls.map((u, idx) => (
-                            <img key={idx} src={u} alt="" className="h-16 w-full rounded object-cover" />
+                            <img key={idx} src={u} alt="" className="h-16 w-full rounded bg-slate-950 object-contain" />
                           ))}
                         </div>
                       )}

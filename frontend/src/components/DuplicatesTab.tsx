@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, Check, ShieldAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Maximize2, ShieldAlert, Trash2 } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
+import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
 import type { DuplicateGroupDTO } from "../types/api";
 
 interface Props {
@@ -29,10 +30,39 @@ export function DuplicatesTab({
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState("");
   const [confirmPurge, setConfirmPurge] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   const visibleGroups = useMemo(() => {
     return groups.filter((g) => filterType === "all" || g.group_type === filterType);
   }, [groups, filterType]);
+
+  const previewItems = useMemo<PreviewMediaItem[]>(() => {
+    const items: PreviewMediaItem[] = [];
+    for (const g of visibleGroups) {
+      for (const m of g.members) {
+        items.push({
+          id: `${g.id}:${m.media_id}`,
+          filename: m.filename,
+          media_url: m.media_url,
+          thumb_url: m.thumb_url,
+          source_path: m.source_path,
+          media_type: m.media_type,
+          size_bytes: m.size_bytes,
+          width: m.width,
+          height: m.height,
+          date_iso: m.date_iso,
+          badge: m.decision === "keep" ? "Keep" : "Quarantine",
+          badgeColorClass: m.decision === "keep" ? "bg-emerald-600 text-white" : "bg-amber-600 text-white",
+          subtitle: m.is_destination_existing
+            ? "Existing destination file"
+            : g.group_type === "perceptual" && m.distance_to_keeper > 0
+              ? `${m.distance_to_keeper} bit perceptual difference`
+              : `${g.group_type} duplicate (${g.members.length} files)`,
+        });
+      }
+    }
+    return items;
+  }, [visibleGroups]);
 
   const quarantineCandidates = useMemo(() => {
     const ids: string[] = [];
@@ -200,7 +230,7 @@ export function DuplicatesTab({
                     >
                       <div className="relative aspect-video bg-slate-950">
                         {m.thumb_url ? (
-                          <img src={m.thumb_url} alt={m.filename} className="h-full w-full object-cover" loading="lazy" />
+                          <img src={m.thumb_url} alt={m.filename} className="h-full w-full object-contain" loading="lazy" />
                         ) : (
                           <div className="flex h-full items-center justify-center text-xs text-slate-500">{m.media_type}</div>
                         )}
@@ -216,6 +246,18 @@ export function DuplicatesTab({
                             In Library
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const idx = previewItems.findIndex((p) => p.id === `${g.id}:${m.media_id}`);
+                            if (idx >= 0) setPreviewIndex(idx);
+                          }}
+                          title="Open full-resolution preview"
+                          className="absolute bottom-2 right-2 rounded-md border border-slate-700/80 bg-black/75 p-1.5 text-slate-200 transition hover:border-slate-500 hover:bg-slate-900 hover:text-white"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                       <div className="space-y-1 p-2.5 text-xs">
                         <p className="truncate font-medium text-white" title={m.source_path}>
@@ -242,6 +284,14 @@ export function DuplicatesTab({
           ))
         )}
       </div>
+
+      <MediaPreviewModal
+        open={previewIndex !== null}
+        items={previewItems}
+        index={previewIndex ?? 0}
+        onIndexChange={setPreviewIndex}
+        onClose={() => setPreviewIndex(null)}
+      />
     </div>
   );
 }

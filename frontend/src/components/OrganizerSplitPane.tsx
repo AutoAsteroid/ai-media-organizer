@@ -7,6 +7,7 @@ import {
   FolderInput,
   FolderPlus,
   Lock,
+  Maximize2,
   Plus,
   Sliders,
   Sparkles,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
 import { AutoDiscoverModal } from "./AutoDiscoverModal";
+import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
 import type {
   ClassifyRequest,
   FolderDTO,
@@ -53,6 +55,7 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
   const [draggedMediaID, setDraggedMediaID] = useState<string | null>(null);
   const [dropTargetID, setDropTargetID] = useState<string | null>(null);
   const [showAutoDiscover, setShowAutoDiscover] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   useEffect(() => {
     setMinConfidence(view.workspace.min_confidence);
@@ -167,6 +170,26 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
   }, []);
 
   const rowCount = Math.ceil(filteredItems.length / cols);
+  const previewItems = useMemo<PreviewMediaItem[]>(
+    () =>
+      filteredItems.map((it) => ({
+        id: it.media_id,
+        filename: it.filename,
+        media_url: it.media_url,
+        thumb_url: it.thumb_url,
+        source_path: it.source_path,
+        media_type: it.media_type,
+        size_bytes: it.size_bytes,
+        width: it.width,
+        height: it.height,
+        date_iso: it.date_iso,
+        badge: it.source ? (it.source === "ai" ? `ai ${Math.round(it.confidence * 100)}%` : it.source) : undefined,
+        badgeColorClass: it.source ? SOURCE_BADGE_COLORS[it.source] || "bg-slate-700 text-slate-200" : undefined,
+        subtitle: `→ ${it.proposed_rel_path || "Unassigned"}`,
+      })),
+    [filteredItems]
+  );
+
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => gridScrollRef.current,
@@ -419,10 +442,11 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
                       gap: "12px",
                     }}
                   >
-                    {rowItems.map((it) => (
+                    {rowItems.map((it, colIdx) => (
                       <MediaCard
                         key={it.media_id}
                         item={it}
+                        onPreview={() => setPreviewIndex(vRow.index * cols + colIdx)}
                         onDragStart={() => setDraggedMediaID(it.media_id)}
                         onDragEnd={() => {
                           setDraggedMediaID(null);
@@ -555,39 +579,51 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
         onClose={() => setShowAutoDiscover(false)}
         onApplied={(next) => onViewChange(next)}
       />
+
+      <MediaPreviewModal
+        open={previewIndex !== null}
+        items={previewItems}
+        index={previewIndex ?? 0}
+        onIndexChange={setPreviewIndex}
+        onClose={() => setPreviewIndex(null)}
+      />
     </div>
   );
 }
 
+const SOURCE_BADGE_COLORS: Record<string, string> = {
+  rule: "bg-sky-600 text-white",
+  ai: "bg-indigo-600 text-white",
+  manual: "bg-emerald-600 text-white",
+  review: "bg-amber-600 text-white",
+};
+
 function MediaCard({
   item,
+  onPreview,
   onDragStart,
   onDragEnd,
 }: {
   item: OrganizerItemDTO;
+  onPreview: () => void;
   onDragStart: () => void;
   onDragEnd: () => void;
 }) {
-  const sourceBadgeColor: Record<string, string> = {
-    rule: "bg-sky-600 text-white",
-    ai: "bg-indigo-600 text-white",
-    manual: "bg-emerald-600 text-white",
-    review: "bg-amber-600 text-white",
-  };
-
   return (
     <div
       draggable
+      onClick={onPreview}
       onDragStart={(e) => {
         e.dataTransfer.setData("text/plain", item.media_id);
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      className="flex h-[242px] cursor-grab flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900 transition hover:border-slate-600 active:cursor-grabbing"
+      title="Click to preview full resolution, or drag onto a category folder"
+      className="group flex h-[242px] cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900 transition hover:border-slate-600 active:cursor-grabbing"
     >
       <div className="relative h-36 bg-slate-950">
         {item.thumb_url ? (
-          <img src={item.thumb_url} alt={item.filename} className="h-full w-full object-cover" loading="lazy" />
+          <img src={item.thumb_url} alt={item.filename} className="h-full w-full object-contain" loading="lazy" />
         ) : (
           <div className="flex h-full flex-col items-center justify-center text-slate-500">
             {item.media_type === "video" ? <Video className="h-7 w-7" /> : <FileText className="h-7 w-7" />}
@@ -598,7 +634,7 @@ function MediaCard({
         {item.source && (
           <span
             className={`absolute left-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-              sourceBadgeColor[item.source] || "bg-slate-700 text-slate-200"
+              SOURCE_BADGE_COLORS[item.source] || "bg-slate-700 text-slate-200"
             }`}
           >
             {item.source}
@@ -609,6 +645,9 @@ function MediaCard({
             {Math.round(item.confidence * 100)}%
           </span>
         )}
+        <span className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/70 p-1 text-slate-300 opacity-0 transition group-hover:opacity-100">
+          <Maximize2 className="h-3 w-3" />
+        </span>
         {item.is_locked && (
           <span title="Locked manual assignment" className="absolute bottom-2 right-2 rounded bg-black/70 p-1 text-emerald-300">
             <Lock className="h-3 w-3" />

@@ -118,6 +118,7 @@ export interface DuplicateMemberDTO {
   height: number;
   date_iso: string;
   thumb_url: string;
+  media_url: string;
   distance_to_keeper: number;
   decision: "keep" | "quarantine" | "undecided";
 }
@@ -184,6 +185,7 @@ export interface OrganizerItemDTO {
   height: number;
   date_iso: string;
   thumb_url: string;
+  media_url: string;
   folder_id: string;
   source: "rule" | "ai" | "manual" | "review" | "";
   confidence: number;
