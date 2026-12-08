@@ -1,0 +1,317 @@
+package fsops_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/fsops"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
+)
+
+func TestExecuteApplyMoveCopyCompanionsAndUndo(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p1 := filepath.Join(src, "IMG_001.jpg")
+	p1XMP := filepath.Join(src, "IMG_001.xmp")
+	p2 := filepath.Join(src, "IMG_002.jpg")
+	for p, body := range map[string]string{
+		p1:    "jpeg-one",
+		p1XMP: "<x:xmpmeta/>",
+		p2:    "jpeg-two",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Set a distinct historical mtime on p1 to verify mtime preservation across Move + Undo.
+	origMod := time.Date(2022, 4, 10, 15, 30, 0, 0, time.UTC)
+	if err := os.Chtimes(p1, origMod, origMod); err != nil {
+		t.Fatal(err)
+	}
+
+	h1, _ := scanner.ComputeXXHash64(p1)
+	h2, _ := scanner.ComputeXXHash64(p2)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("ApplyTest", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	travel, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Travel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, ParentID: &travel.ID, Name: "2022"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "m1", WorkspaceID: ws.ID, SourcePath: p1, Filename: "IMG_001.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 8, XXHash64: h1, FileModifiedAt: origMod},
+		{ID: "m2", WorkspaceID: ws.ID, SourcePath: p2, Filename: "IMG_002.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 8, XXHash64: h2, FileModifiedAt: origMod},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "m1", WorkspaceID: ws.ID, FolderID: &sub.ID, Source: db.SourceAI, ProposedRelPath: "Travel/2022/IMG_001.jpg"},
+		{MediaID: "m2", WorkspaceID: ws.ID, FolderID: &sub.ID, Source: db.SourceAI, ProposedRelPath: "Travel/2022/IMG_002.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Copy mode keeps originals intact, copies companion .xmp, and Undo removes copies + empty dirs.
+	copyPlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	if err != nil {
+		t.Fatalf("PlanApply copy: %v", err)
+	}
+	copyRes, err := fsops.ExecuteApply(ctx, r, copyPlan, nil)
+	if err != nil || copyRes.Failed != 0 || copyRes.Succeeded != 3 {
+		t.Fatalf("ExecuteApply copy: %+v err=%v", copyRes, err)
+	}
+	dst1 := filepath.Join(dst, "Travel", "2022", "IMG_001.jpg")
+	dst1XMP := filepath.Join(dst, "Travel", "2022", "IMG_001.xmp")
+	if _, err := os.Stat(p1); err != nil {
+		t.Fatal("Copy mode must preserve original source file")
+	}
+	if _, err := os.Stat(dst1XMP); err != nil {
+		t.Fatal("Copy mode must copy companion .xmp file")
+	}
+
+	undoCopy, err := fsops.UndoBatch(ctx, r, copyRes.Batch.ID, nil)
+	if err != nil || undoCopy.Status != db.BatchStatusUndone {
+		t.Fatalf("UndoBatch copy: %+v err=%v", undoCopy, err)
+	}
+	if _, err := os.Stat(dst1); !os.IsNotExist(err) {
+		t.Fatal("expected copied destination file removed on Undo")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "Travel")); !os.IsNotExist(err) {
+		t.Fatal("expected empty created Travel directory removed on Undo")
+	}
+
+	// 2. Move mode moves files + companions, preserves mtime, and Undo safely skips externally altered files.
+	movePlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeMove})
+	if err != nil {
+		t.Fatalf("PlanApply move: %v", err)
+	}
+	moveRes, err := fsops.ExecuteApply(ctx, r, movePlan, nil)
+	if err != nil || moveRes.Failed != 0 || moveRes.Succeeded != 3 {
+		t.Fatalf("ExecuteApply move: %+v err=%v", moveRes, err)
+	}
+
+	infoDst1, err := os.Stat(dst1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !infoDst1.ModTime().UTC().Truncate(time.Second).Equal(origMod) {
+		t.Fatalf("expected preserved mtime %v, got %v", origMod, infoDst1.ModTime().UTC())
+	}
+
+	// Externally modify IMG_002.jpg at destination before Undo!
+	dst2 := filepath.Join(dst, "Travel", "2022", "IMG_002.jpg")
+	if err := os.WriteFile(dst2, []byte("externally-edited-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	undoMove, err := fsops.UndoBatch(ctx, r, moveRes.Batch.ID, nil)
+	if err != nil {
+		t.Fatalf("UndoBatch move: %v", err)
+	}
+	if undoMove.Status != db.BatchStatusPartial || undoMove.SkippedModified != 1 {
+		t.Fatalf("expected partial undo with 1 SkippedModified, got %+v", undoMove)
+	}
+	// p1 and p1XMP should be restored to src; dst2 must remain safely untouched at destination.
+	if _, err := os.Stat(p1); err != nil {
+		t.Fatal("expected IMG_001.jpg restored to source")
+	}
+	if _, err := os.Stat(p1XMP); err != nil {
+		t.Fatal("expected IMG_001.xmp restored to source")
+	}
+	if _, err := os.Stat(dst2); err != nil {
+		t.Fatal("externally modified IMG_002.jpg must NOT be overwritten or deleted during Undo")
+	}
+}
+
+func TestQuarantineUndoAndPurge(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dupPath := filepath.Join(src, "dup.jpg")
+	dupAAE := filepath.Join(src, "dup.aae")
+	if err := os.WriteFile(dupPath, []byte("dup-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dupAAE, []byte("aae-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hd, _ := scanner.ComputeXXHash64(dupPath)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("QuarTest", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "d1", WorkspaceID: ws.ID, SourcePath: dupPath, Filename: "dup.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 9, XXHash64: hd, FileModifiedAt: time.Now().UTC()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	qPlan, err := fsops.PlanQuarantine(ctx, r, ws, []string{"d1"}, nil)
+	if err != nil || qPlan.TotalFiles != 1 || qPlan.TotalCompanions != 1 {
+		t.Fatalf("PlanQuarantine: %+v err=%v", qPlan, err)
+	}
+	qRes, err := fsops.ExecuteQuarantine(ctx, r, qPlan, nil)
+	if err != nil || qRes.Succeeded != 2 {
+		t.Fatalf("ExecuteQuarantine: %+v err=%v", qRes, err)
+	}
+
+	qItem, _ := r.GetMediaItem(ctx, "d1")
+	if qItem.Status != db.MediaStatusQuarantined {
+		t.Fatalf("expected status=quarantined, got %s", qItem.Status)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "_Duplicates", "dup.aae")); err != nil {
+		t.Fatal("expected companion dup.aae quarantined alongside dup.jpg")
+	}
+
+	// Undo restores both dup.jpg and dup.aae and sets status back to active.
+	uRes, err := fsops.UndoBatch(ctx, r, qRes.Batch.ID, nil)
+	if err != nil || uRes.Status != db.BatchStatusUndone {
+		t.Fatalf("UndoBatch quarantine: %+v err=%v", uRes, err)
+	}
+	restored, _ := r.GetMediaItem(ctx, "d1")
+	if restored.Status != db.MediaStatusActive {
+		t.Fatalf("expected status=active after quarantine undo, got %s", restored.Status)
+	}
+	if _, err := os.Stat(dupPath); err != nil {
+		t.Fatal("expected dup.jpg restored to source")
+	}
+
+	// Re-quarantine and Purge (must fail without confirmed=true, succeed with confirmed=true).
+	qPlan2, _ := fsops.PlanQuarantine(ctx, r, ws, []string{"d1"}, nil)
+	_, err = fsops.ExecuteQuarantine(ctx, r, qPlan2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsops.PurgeQuarantine(ctx, r, ws, false); err == nil {
+		t.Fatal("expected PurgeQuarantine without confirmation to fail")
+	}
+	purgeRes, err := fsops.PurgeQuarantine(ctx, r, ws, true)
+	if err != nil || purgeRes.PurgedFiles != 2 || purgeRes.FreedBytes == 0 {
+		t.Fatalf("PurgeQuarantine: %+v err=%v", purgeRes, err)
+	}
+	purgedItem, _ := r.GetMediaItem(ctx, "d1")
+	if purgedItem.Status != db.MediaStatusPurged {
+		t.Fatalf("expected status=purged, got %s", purgedItem.Status)
+	}
+	// Purge batch cannot be undone.
+	if _, err := fsops.UndoBatch(ctx, r, purgeRes.Batch.ID, nil); err == nil {
+		t.Fatal("expected UndoBatch on purge batch to fail")
+	}
+}
+
+func TestUndoSkipsMissingAndSourceConflict(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p1 := filepath.Join(src, "missing.jpg")
+	p2 := filepath.Join(src, "conflict.jpg")
+	if err := os.WriteFile(p1, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h1, _ := scanner.ComputeXXHash64(p1)
+	h2, _ := scanner.ComputeXXHash64(p2)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("SkipTest", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Sorted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "m1", WorkspaceID: ws.ID, SourcePath: p1, Filename: "missing.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 3, XXHash64: h1, FileModifiedAt: now},
+		{ID: "m2", WorkspaceID: ws.ID, SourcePath: p2, Filename: "conflict.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 3, XXHash64: h2, FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "m1", WorkspaceID: ws.ID, FolderID: &f.ID, Source: db.SourceAI, ProposedRelPath: "Sorted/missing.jpg"},
+		{MediaID: "m2", WorkspaceID: ws.ID, FolderID: &f.ID, Source: db.SourceAI, ProposedRelPath: "Sorted/conflict.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeMove})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := fsops.ExecuteApply(ctx, r, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete dst/Sorted/missing.jpg externally and occupy src/conflict.jpg externally.
+	_ = os.Remove(filepath.Join(dst, "Sorted", "missing.jpg"))
+	if err := os.WriteFile(p2, []byte("new-file-occupying-src"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	undoRes, err := fsops.UndoBatch(ctx, r, res.Batch.ID, nil)
+	if err != nil {
+		t.Fatalf("UndoBatch: %v", err)
+	}
+	if undoRes.Status != db.BatchStatusPartial || undoRes.SkippedMissing != 1 || undoRes.SkippedConflict != 1 {
+		t.Fatalf("expected 1 SkippedMissing and 1 SkippedConflict, got %+v", undoRes)
+	}
+	// Verify occupied source file was not overwritten.
+	data, _ := os.ReadFile(p2)
+	if string(data) != "new-file-occupying-src" {
+		t.Fatalf("expected occupying source file untouched, got %q", string(data))
+	}
+}

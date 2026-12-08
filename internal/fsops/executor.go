@@ -1,0 +1,507 @@
+package fsops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/scanner"
+)
+
+// ExecProgress reports real-time Apply, Quarantine, or Undo progress to UI listeners.
+type ExecProgress struct {
+	Phase     string `json:"phase"`
+	Processed int    `json:"processed"`
+	Total     int    `json:"total"`
+	Current   string `json:"current"`
+}
+
+// OpError records a single non-fatal file operation failure inside a batch.
+type OpError struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+// BatchResult summarizes a completed Apply or Quarantine execution.
+type BatchResult struct {
+	Batch     db.ApplyBatch `json:"batch"`
+	Succeeded int           `json:"succeeded"`
+	Failed    int           `json:"failed"`
+	Errors    []OpError     `json:"errors,omitempty"`
+}
+
+// PurgeResult summarizes a permanent quarantine purge batch.
+type PurgeResult struct {
+	Batch       db.ApplyBatch `json:"batch"`
+	PurgedFiles int           `json:"purged_files"`
+	FreedBytes  int64         `json:"freed_bytes"`
+	Failed      int           `json:"failed"`
+	Errors      []OpError     `json:"errors,omitempty"`
+}
+
+// ExecuteApply executes a DryRunPlan (Move or Copy), co-moves/copies companion
+// sidecars (.xmp/.aae), preserves original modification times, and journals every
+// step in apply_batches and operations_log.
+func ExecuteApply(
+	ctx context.Context,
+	r *repo.Repo,
+	plan DryRunPlan,
+	progressFn func(ExecProgress),
+) (BatchResult, error) {
+	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeApply, string(plan.Mode), plan.Operations, progressFn)
+}
+
+// ExecuteQuarantine moves duplicate media items and their companion sidecars into
+// <destination>/_Duplicates/ as an undoable batch and updates media status to 'quarantined'.
+func ExecuteQuarantine(
+	ctx context.Context,
+	r *repo.Repo,
+	plan QuarantinePlan,
+	progressFn func(ExecProgress),
+) (BatchResult, error) {
+	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeQuarantine, "quarantine", plan.Operations, progressFn)
+}
+
+func executePlannedOps(
+	ctx context.Context,
+	r *repo.Repo,
+	workspaceID string,
+	batchType db.BatchType,
+	applyMode string,
+	ops []PlannedOp,
+	progressFn func(ExecProgress),
+) (BatchResult, error) {
+	batch, err := r.CreateBatch(ctx, db.ApplyBatch{
+		WorkspaceID: workspaceID,
+		BatchType:   batchType,
+		ApplyMode:   applyMode,
+		Status:      db.BatchStatusInProgress,
+		TotalOps:    len(ops),
+	})
+	if err != nil {
+		return BatchResult{}, fmt.Errorf("fsops: create batch: %w", err)
+	}
+
+	res := BatchResult{Batch: batch}
+	var logs []db.OperationLog
+	createdDirs := make(map[string]struct{})
+	seq := 0
+	now := time.Now().UTC()
+
+	fileOpType := db.OpMove
+	if batchType == db.BatchTypeQuarantine {
+		fileOpType = db.OpQuarantineDup
+	} else if applyMode == string(db.ApplyModeCopy) {
+		fileOpType = db.OpCopy
+	}
+
+	for idx, op := range ops {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		if progressFn != nil {
+			progressFn(ExecProgress{
+				Phase:     string(batchType),
+				Processed: idx,
+				Total:     len(ops),
+				Current:   filepath.Base(op.SrcPath),
+			})
+		}
+
+		if err := ensureDirsLogged(filepath.Dir(op.DstPath), batch.ID, workspaceID, &seq, createdDirs, &logs, now); err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, OpError{Path: op.SrcPath, Error: err.Error()})
+			continue
+		}
+
+		hash, opErr := applySingleFile(fileOpType, op.SrcPath, op.DstPath, op.ExpectedXXHash)
+		seq++
+		mid := op.MediaID
+		logEntry := db.OperationLog{
+			ID:               db.NewID(),
+			BatchID:          batch.ID,
+			WorkspaceID:      workspaceID,
+			MediaID:          &mid,
+			SeqNo:            seq,
+			OpType:           fileOpType,
+			IsCompanion:      false,
+			SrcPath:          op.SrcPath,
+			DstPath:          op.DstPath,
+			ExpectedXXHash:   hash,
+			CollidedFromPath: op.CollidedFromPath,
+			CreatedAt:        now,
+		}
+		if opErr != nil {
+			logEntry.Status = db.OpStatusFailed
+			logEntry.ErrorMessage = opErr.Error()
+			logs = append(logs, logEntry)
+			res.Failed++
+			res.Errors = append(res.Errors, OpError{Path: op.SrcPath, Error: opErr.Error()})
+			continue
+		}
+		logEntry.Status = db.OpStatusApplied
+		logs = append(logs, logEntry)
+		res.Succeeded++
+
+		if batchType == db.BatchTypeQuarantine {
+			_ = r.UpdateMediaStatus(ctx, op.MediaID, db.MediaStatusQuarantined)
+		}
+
+		// Move or copy companion sidecar files (.xmp, .aae) right after their parent.
+		for _, comp := range op.Companions {
+			if err := ensureDirsLogged(filepath.Dir(comp.DstPath), batch.ID, workspaceID, &seq, createdDirs, &logs, now); err != nil {
+				res.Failed++
+				res.Errors = append(res.Errors, OpError{Path: comp.SrcPath, Error: err.Error()})
+				continue
+			}
+			compHash, compErr := applySingleFile(fileOpType, comp.SrcPath, comp.DstPath, "")
+			seq++
+			compLog := db.OperationLog{
+				ID:               db.NewID(),
+				BatchID:          batch.ID,
+				WorkspaceID:      workspaceID,
+				MediaID:          &mid,
+				SeqNo:            seq,
+				OpType:           fileOpType,
+				IsCompanion:      true,
+				SrcPath:          comp.SrcPath,
+				DstPath:          comp.DstPath,
+				ExpectedXXHash:   compHash,
+				CollidedFromPath: comp.CollidedFromPath,
+				CreatedAt:        now,
+			}
+			if compErr != nil {
+				compLog.Status = db.OpStatusFailed
+				compLog.ErrorMessage = compErr.Error()
+				res.Failed++
+				res.Errors = append(res.Errors, OpError{Path: comp.SrcPath, Error: compErr.Error()})
+			} else {
+				compLog.Status = db.OpStatusApplied
+				res.Succeeded++
+			}
+			logs = append(logs, compLog)
+		}
+	}
+
+	if err := r.AppendOperations(ctx, logs); err != nil {
+		return res, fmt.Errorf("fsops: persist operations_log: %w", err)
+	}
+
+	finalStatus := db.BatchStatusApplied
+	if res.Failed > 0 {
+		finalStatus = db.BatchStatusPartial
+	}
+	totalLogged := res.Succeeded + res.Failed
+	if err := r.UpdateBatchStatus(ctx, batch.ID, finalStatus, totalLogged, res.Succeeded, res.Failed, nil); err != nil {
+		return res, fmt.Errorf("fsops: update batch status: %w", err)
+	}
+	batch.Status = finalStatus
+	batch.TotalOps = totalLogged
+	batch.SucceededOps = res.Succeeded
+	batch.FailedOps = res.Failed
+	res.Batch = batch
+
+	if progressFn != nil {
+		progressFn(ExecProgress{Phase: "done", Processed: len(ops), Total: len(ops)})
+	}
+	return res, nil
+}
+
+// PurgeQuarantine permanently deletes files previously moved into _Duplicates/
+// across active quarantine batches. Requires confirmed=true as an explicit safety guard.
+func PurgeQuarantine(
+	ctx context.Context,
+	r *repo.Repo,
+	ws db.Workspace,
+	confirmed bool,
+) (PurgeResult, error) {
+	if !confirmed {
+		return PurgeResult{}, errors.New("fsops: explicit user confirmation is required to purge quarantine")
+	}
+
+	batches, err := r.ListBatches(ctx, ws.ID)
+	if err != nil {
+		return PurgeResult{}, fmt.Errorf("fsops: list batches: %w", err)
+	}
+
+	type target struct {
+		op db.OperationLog
+	}
+	var targets []target
+	for _, b := range batches {
+		if b.BatchType != db.BatchTypeQuarantine {
+			continue
+		}
+		if b.Status != db.BatchStatusApplied && b.Status != db.BatchStatusPartial {
+			continue
+		}
+		ops, err := r.ListBatchOperations(ctx, b.ID, false)
+		if err != nil {
+			return PurgeResult{}, fmt.Errorf("fsops: list quarantine ops: %w", err)
+		}
+		for _, op := range ops {
+			if op.OpType == db.OpQuarantineDup && op.Status == db.OpStatusApplied {
+				targets = append(targets, target{op: op})
+			}
+		}
+	}
+
+	purgeBatch, err := r.CreateBatch(ctx, db.ApplyBatch{
+		WorkspaceID: ws.ID,
+		BatchType:   db.BatchTypePurge,
+		ApplyMode:   "purge",
+		Status:      db.BatchStatusInProgress,
+		TotalOps:    len(targets),
+	})
+	if err != nil {
+		return PurgeResult{}, fmt.Errorf("fsops: create purge batch: %w", err)
+	}
+
+	res := PurgeResult{Batch: purgeBatch}
+	var logs []db.OperationLog
+	now := time.Now().UTC()
+	dirsToClean := make(map[string]struct{})
+	seq := 0
+
+	for _, t := range targets {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		info, statErr := os.Stat(t.op.DstPath)
+		if os.IsNotExist(statErr) {
+			// File was already purged or removed from quarantine earlier.
+			if t.op.MediaID != nil && !t.op.IsCompanion {
+				_ = r.UpdateMediaStatus(ctx, *t.op.MediaID, db.MediaStatusPurged)
+			}
+			continue
+		}
+		var fileSize int64
+		if statErr == nil {
+			fileSize = info.Size()
+		}
+
+		rmErr := os.Remove(t.op.DstPath)
+		dirsToClean[filepath.Dir(t.op.DstPath)] = struct{}{}
+		seq++
+
+		logEntry := db.OperationLog{
+			ID:             db.NewID(),
+			BatchID:        purgeBatch.ID,
+			WorkspaceID:    ws.ID,
+			MediaID:        t.op.MediaID,
+			SeqNo:          seq,
+			OpType:         db.OpPurge,
+			IsCompanion:    t.op.IsCompanion,
+			SrcPath:        t.op.DstPath,
+			DstPath:        "",
+			ExpectedXXHash: t.op.ExpectedXXHash,
+			CreatedAt:      now,
+		}
+		if rmErr != nil {
+			logEntry.Status = db.OpStatusFailed
+			logEntry.ErrorMessage = rmErr.Error()
+			res.Failed++
+			res.Errors = append(res.Errors, OpError{Path: t.op.DstPath, Error: rmErr.Error()})
+		} else {
+			logEntry.Status = db.OpStatusApplied
+			res.PurgedFiles++
+			res.FreedBytes += fileSize
+			if t.op.MediaID != nil && !t.op.IsCompanion {
+				_ = r.UpdateMediaStatus(ctx, *t.op.MediaID, db.MediaStatusPurged)
+			}
+		}
+		logs = append(logs, logEntry)
+	}
+
+	// Best-effort cleanup of empty _Duplicates directory if all files were purged.
+	var sortedDirs []string
+	for d := range dirsToClean {
+		sortedDirs = append(sortedDirs, d)
+	}
+	sort.Slice(sortedDirs, func(i, j int) bool { return len(sortedDirs[i]) > len(sortedDirs[j]) })
+	for _, d := range sortedDirs {
+		_ = os.Remove(d)
+	}
+
+	if err := r.AppendOperations(ctx, logs); err != nil {
+		return res, fmt.Errorf("fsops: persist purge logs: %w", err)
+	}
+
+	finalStatus := db.BatchStatusApplied
+	if res.Failed > 0 {
+		finalStatus = db.BatchStatusPartial
+	}
+	if err := r.UpdateBatchStatus(ctx, purgeBatch.ID, finalStatus, len(logs), res.PurgedFiles, res.Failed, nil); err != nil {
+		return res, err
+	}
+	purgeBatch.Status = finalStatus
+	purgeBatch.TotalOps = len(logs)
+	purgeBatch.SucceededOps = res.PurgedFiles
+	purgeBatch.FailedOps = res.Failed
+	res.Batch = purgeBatch
+	return res, nil
+}
+
+func applySingleFile(opType db.OpType, srcPath, dstPath, expectedHash string) (string, error) {
+	if expectedHash == "" {
+		h, err := scanner.ComputeXXHash64(srcPath)
+		if err != nil {
+			return "", err
+		}
+		expectedHash = h
+	}
+
+	switch opType {
+	case db.OpCopy:
+		srcInfo, err := os.Stat(srcPath)
+		if err != nil {
+			return expectedHash, err
+		}
+		return expectedHash, copyFileVerifyHash(srcPath, dstPath, expectedHash, srcInfo)
+	case db.OpMove, db.OpQuarantineDup:
+		return expectedHash, moveFilePreserveMtime(srcPath, dstPath, expectedHash)
+	default:
+		return expectedHash, fmt.Errorf("fsops: unsupported file op type %q", opType)
+	}
+}
+
+// moveFilePreserveMtime attempts an atomic os.Rename first and falls back to
+// copy + xxHash-64 verification + mtime preservation + source removal on cross-volume moves.
+func moveFilePreserveMtime(src, dst, expectedHash string) error {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if expectedHash == "" {
+		if expectedHash, err = scanner.ComputeXXHash64(src); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+
+	if err := os.Rename(src, dst); err == nil {
+		_ = os.Chtimes(dst, srcInfo.ModTime(), srcInfo.ModTime())
+		return nil
+	}
+
+	if err := copyFileVerifyHash(src, dst, expectedHash, srcInfo); err != nil {
+		return err
+	}
+	if err := os.Remove(src); err != nil {
+		// If source deletion fails after verified copy, avoid leaving duplicate copies
+		// silently; remove dst and report error so Undo/state stays consistent.
+		_ = os.Remove(dst)
+		return fmt.Errorf("fsops: remove source after cross-volume copy: %w", err)
+	}
+	return nil
+}
+
+func copyFileVerifyHash(src, dst, expectedHash string, srcInfo os.FileInfo) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".fsops_copy_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+
+	buf := make([]byte, 128*1024)
+	if _, err := io.CopyBuffer(tmp, in, buf); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+
+	actualHash, err := scanner.ComputeXXHash64(tmpName)
+	if err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if expectedHash != "" && actualHash != expectedHash {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("fsops: hash verification failed on copy %q (got %s want %s)", dst, actualHash, expectedHash)
+	}
+
+	_ = os.Chmod(tmpName, srcInfo.Mode())
+	_ = os.Chtimes(tmpName, srcInfo.ModTime(), srcInfo.ModTime())
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// ensureDirsLogged creates dir and any missing parents top-down, logging one
+// OpMkdir entry per newly created directory so Undo only cleans up directories
+// created by this batch.
+func ensureDirsLogged(
+	dir, batchID, workspaceID string,
+	seq *int,
+	createdDirs map[string]struct{},
+	logs *[]db.OperationLog,
+	now time.Time,
+) error {
+	var missing []string
+	cur := filepath.Clean(dir)
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			break
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+
+	// Create top-down (from highest missing ancestor to leaf dir).
+	for i := len(missing) - 1; i >= 0; i-- {
+		d := missing[i]
+		if err := os.Mkdir(d, 0o755); err != nil && !os.IsExist(err) {
+			return fmt.Errorf("fsops: mkdir %q: %w", d, err)
+		}
+		key := canonicalPathKey(d)
+		if _, alreadyLogged := createdDirs[key]; !alreadyLogged {
+			createdDirs[key] = struct{}{}
+			*seq++
+			*logs = append(*logs, db.OperationLog{
+				ID:          db.NewID(),
+				BatchID:     batchID,
+				WorkspaceID: workspaceID,
+				SeqNo:       *seq,
+				OpType:      db.OpMkdir,
+				SrcPath:     "",
+				DstPath:     d,
+				Status:      db.OpStatusApplied,
+				CreatedAt:   now,
+			})
+		}
+	}
+	return nil
+}
