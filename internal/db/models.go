@@ -6,10 +6,10 @@ import "time"
 type ApplyMode string
 
 const (
-	// ApplyModeMove moves source files to the destination (default).
-	ApplyModeMove ApplyMode = "move"
-	// ApplyModeCopy copies source files to the destination, leaving originals intact.
+	// ApplyModeCopy copies external source files to the destination, leaving originals intact (default for source -> destination).
 	ApplyModeCopy ApplyMode = "copy"
+	// ApplyModeMove moves source files to the destination (always enforced for destination -> destination).
+	ApplyModeMove ApplyMode = "move"
 )
 
 // MediaType classifies scanned files by processing pipeline.

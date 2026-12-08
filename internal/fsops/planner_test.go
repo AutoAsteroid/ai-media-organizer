@@ -161,3 +161,123 @@ func TestPlanApplyFlagsMissingSourcesAndAllReviewGuardrail(t *testing.T) {
 		t.Fatalf("expected AllReviewUnclassified=true with 0 embeddings, got %+v", plan)
 	}
 }
+
+func TestDefaultCopyAndDestToDestAlwaysMove(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	extSrc := filepath.Join(root, "ext_src")
+	dst := filepath.Join(root, "dst")
+	dstSub := filepath.Join(dst, "Inbox")
+	if err := os.MkdirAll(extSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	extFile := filepath.Join(extSrc, "ext.jpg")
+	dstFile := filepath.Join(dstSub, "internal.jpg")
+	if err := os.WriteFile(extFile, []byte("external-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dstFile, []byte("dest-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hExt, _ := scanner.ComputeXXHash64(extFile)
+	hDst, _ := scanner.ComputeXXHash64(dstFile)
+
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("MixedApply", []string{extSrc, dstSub}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.ApplyMode != db.ApplyModeCopy {
+		t.Fatalf("expected DefaultWorkspace ApplyMode=copy, got %q", ws.ApplyMode)
+	}
+	sorted, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Sorted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "ext1", WorkspaceID: ws.ID, SourcePath: extFile, Filename: "ext.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 14, XXHash64: hExt, FileModifiedAt: now},
+		{ID: "dst1", WorkspaceID: ws.ID, SourcePath: dstFile, Filename: "internal.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: hDst, FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "ext1", WorkspaceID: ws.ID, FolderID: &sorted.ID, Source: db.SourceAI, ProposedRelPath: "Sorted/ext.jpg"},
+		{MediaID: "dst1", WorkspaceID: ws.ID, FolderID: &sorted.ID, Source: db.SourceAI, ProposedRelPath: "Sorted/internal.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty ApplyOptions defaults to Copy for external sources, while Dest -> Dest forces Move.
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil {
+		t.Fatalf("PlanApply: %v", err)
+	}
+	if plan.Mode != db.ApplyModeCopy || plan.CopyCount != 1 || plan.MoveCount != 1 || plan.DestToDestMoveCount != 1 {
+		t.Fatalf("unexpected mixed plan summary: %+v", plan)
+	}
+	opByID := make(map[string]fsops.PlannedOp, len(plan.Operations))
+	for _, op := range plan.Operations {
+		opByID[op.MediaID] = op
+	}
+	if opByID["ext1"].OpType != db.OpCopy || opByID["dst1"].OpType != db.OpMove {
+		t.Fatalf("expected ext1=copy and dst1=move, got ext1=%s dst1=%s", opByID["ext1"].OpType, opByID["dst1"].OpType)
+	}
+
+	res, err := fsops.ExecuteApply(ctx, r, plan, nil)
+	if err != nil || res.Failed != 0 || res.Succeeded != 2 {
+		t.Fatalf("ExecuteApply mixed: %+v err=%v", res, err)
+	}
+	if res.Batch.ApplyMode != "copy" {
+		t.Fatalf("expected batch ApplyMode=copy, got %q", res.Batch.ApplyMode)
+	}
+	logs, err := r.ListBatchOperations(ctx, res.Batch.ID, false)
+	if err != nil {
+		t.Fatalf("ListBatchOperations: %v", err)
+	}
+	opLogByMedia := make(map[string]db.OpType)
+	for _, l := range logs {
+		if l.MediaID != nil && !l.IsCompanion {
+			opLogByMedia[*l.MediaID] = l.OpType
+		}
+	}
+	if opLogByMedia["ext1"] != db.OpCopy || opLogByMedia["dst1"] != db.OpMove {
+		t.Fatalf("expected operations_log ext1=copy and dst1=move, got %+v", opLogByMedia)
+	}
+
+	sortedExt := filepath.Join(dst, "Sorted", "ext.jpg")
+	sortedDst := filepath.Join(dst, "Sorted", "internal.jpg")
+	if _, err := os.Stat(extFile); err != nil {
+		t.Fatal("expected external source ext.jpg preserved in copy mode")
+	}
+	if _, err := os.Stat(sortedExt); err != nil {
+		t.Fatal("expected copied Sorted/ext.jpg on disk")
+	}
+	if _, err := os.Stat(dstFile); !os.IsNotExist(err) {
+		t.Fatal("expected dest-to-dest source Inbox/internal.jpg moved away")
+	}
+	if _, err := os.Stat(sortedDst); err != nil {
+		t.Fatal("expected moved Sorted/internal.jpg on disk")
+	}
+
+	undoRes, err := fsops.UndoBatch(ctx, r, res.Batch.ID, nil)
+	if err != nil || undoRes.Status != db.BatchStatusUndone {
+		t.Fatalf("UndoBatch mixed: %+v err=%v", undoRes, err)
+	}
+	if _, err := os.Stat(sortedExt); !os.IsNotExist(err) {
+		t.Fatal("expected copied Sorted/ext.jpg removed on Undo")
+	}
+	if _, err := os.Stat(dstFile); err != nil {
+		t.Fatal("expected dest-to-dest Inbox/internal.jpg restored on Undo")
+	}
+}

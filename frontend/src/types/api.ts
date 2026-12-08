@@ -243,6 +243,9 @@ export interface DryRunPlan {
   total_files: number;
   total_companions: number;
   total_bytes: number;
+  copy_count: number;
+  move_count: number;
+  dest_to_dest_move_count: number;
   cross_volume_count: number;
   review_count: number;
   embedded_count: number;

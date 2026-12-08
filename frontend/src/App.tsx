@@ -610,7 +610,7 @@ export default function App() {
           open={applyModalTab !== null}
           initialTab={applyModalTab || "apply"}
           workspaceID={activeWS.id}
-          defaultMode={activeWS.apply_mode || "move"}
+          defaultMode="copy"
           onClose={() => setApplyModalTab(null)}
           onAppliedOrUndone={() => void refreshWorkspaceData(activeWS.id)}
         />

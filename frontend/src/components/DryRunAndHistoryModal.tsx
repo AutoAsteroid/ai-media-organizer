@@ -37,6 +37,12 @@ export function DryRunAndHistoryModal({
   }, [initialTab]);
 
   useEffect(() => {
+    if (open) {
+      setMode(defaultMode);
+    }
+  }, [open, defaultMode]);
+
+  useEffect(() => {
     if (!open || !workspaceID) return;
     setMessage("");
     setMessageTone("info");
@@ -163,32 +169,46 @@ export function DryRunAndHistoryModal({
 
           {tab === "apply" && plan && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
-                <div className="flex items-center gap-3">
-                  <span className="text-slate-400">Apply Mode:</span>
-                  <button
-                    onClick={() => setMode("move")}
-                    className={`rounded px-2.5 py-1 font-medium ${mode === "move" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
-                  >
-                    Move (Default)
-                  </button>
-                  <button
-                    onClick={() => setMode("copy")}
-                    className={`rounded px-2.5 py-1 font-medium ${mode === "copy" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
-                  >
-                    Copy
-                  </button>
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-slate-400">Source → Destination:</span>
+                    <button
+                      onClick={() => setMode("copy")}
+                      className={`rounded px-2.5 py-1 font-medium ${mode === "copy" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                    >
+                      Copy (Default)
+                    </button>
+                    <button
+                      onClick={() => setMode("move")}
+                      className={`rounded px-2.5 py-1 font-medium ${mode === "move" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                    >
+                      Move
+                    </button>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={skipReview}
+                      onChange={(e) => setSkipReview(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-indigo-500"
+                    />
+                    Leave Review items in source
+                  </label>
                 </div>
 
-                <label className="flex items-center gap-2 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={skipReview}
-                    onChange={(e) => setSkipReview(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-indigo-500"
-                  />
-                  Leave Review items in source
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+                  <span>
+                    Files already inside the Destination folder always <strong>Move</strong> when reorganized.
+                  </span>
+                  {plan.total_files > 0 && (
+                    <span className="font-mono text-slate-300">
+                      {plan.copy_count} copy • {plan.move_count} move
+                      {plan.dest_to_dest_move_count > 0 && ` (${plan.dest_to_dest_move_count} dest→dest)`}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {plan.all_review_unclassified && (

@@ -55,7 +55,13 @@ func ExecuteApply(
 	plan DryRunPlan,
 	progressFn func(ExecProgress),
 ) (BatchResult, error) {
-	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeApply, string(plan.Mode), plan.Operations, progressFn)
+	batchApplyMode := string(plan.Mode)
+	if plan.MoveCount > 0 && plan.CopyCount == 0 {
+		batchApplyMode = string(db.ApplyModeMove)
+	} else if batchApplyMode == "" {
+		batchApplyMode = string(db.ApplyModeCopy)
+	}
+	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeApply, batchApplyMode, plan.Operations, progressFn)
 }
 
 // ExecuteQuarantine moves duplicate media items and their companion sidecars into
@@ -95,16 +101,20 @@ func executePlannedOps(
 	seq := 0
 	now := time.Now().UTC()
 
-	fileOpType := db.OpMove
+	defaultFileOpType := db.OpMove
 	if batchType == db.BatchTypeQuarantine {
-		fileOpType = db.OpQuarantineDup
+		defaultFileOpType = db.OpQuarantineDup
 	} else if applyMode == string(db.ApplyModeCopy) {
-		fileOpType = db.OpCopy
+		defaultFileOpType = db.OpCopy
 	}
 
 	for idx, op := range ops {
 		if err := ctx.Err(); err != nil {
 			break
+		}
+		fileOpType := defaultFileOpType
+		if batchType == db.BatchTypeApply && op.OpType != "" {
+			fileOpType = op.OpType
 		}
 		if progressFn != nil {
 			progressFn(ExecProgress{

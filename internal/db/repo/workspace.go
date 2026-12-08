@@ -18,7 +18,7 @@ func DefaultWorkspace(name string, sourcePaths []string, destinationPath string)
 		SourcePaths:         sourcePaths,
 		DestinationPath:     destinationPath,
 		IndexExistingDest:   true,
-		ApplyMode:           db.ApplyModeMove,
+		ApplyMode:           db.ApplyModeCopy,
 		MaxDepth:            4,
 		WImg:                0.5,
 		WText:               0.5,
@@ -38,7 +38,7 @@ func (r *Repo) CreateWorkspace(ctx context.Context, w db.Workspace) (db.Workspac
 		w.ID = db.NewID()
 	}
 	if w.ApplyMode == "" {
-		w.ApplyMode = db.ApplyModeMove
+		w.ApplyMode = db.ApplyModeCopy
 	}
 	if w.MaxDepth <= 0 {
 		w.MaxDepth = 4

@@ -247,12 +247,6 @@ export function WorkspaceHome({
                       </div>
                     </div>
                   </div>
-
-                  {/* Config Badges */}
-                  <div className="flex flex-wrap gap-1.5 text-[10px] font-medium uppercase">
-                    <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">{ws.apply_mode}</span>
-                    <span className="rounded bg-indigo-950/60 px-2 py-0.5 text-indigo-300">{ws.ai_model || "ViT-B-32"}</span>
-                  </div>
                 </div>
 
                 {/* Inline Delete Confirmation OR Open Button */}

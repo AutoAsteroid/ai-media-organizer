@@ -17,7 +17,7 @@ import (
 
 // ApplyOptions configures dry-run planning and execution.
 type ApplyOptions struct {
-	Mode                db.ApplyMode // Defaults to workspace.ApplyMode ("move" or "copy")
+	Mode                db.ApplyMode // Source -> destination mode: "copy" (default) or "move"; destination -> destination always uses "move"
 	CompanionExtensions []string     // Defaults to [".xmp", ".aae"]
 	SkipReview          bool         // When true, items routed to Review are left untouched at source
 }
@@ -49,6 +49,7 @@ type PlannedCompanion struct {
 // PlannedOp represents a single media file operation computed by PlanApply.
 type PlannedOp struct {
 	MediaID          string             `json:"media_id"`
+	OpType           db.OpType          `json:"op_type,omitempty"`
 	SrcPath          string             `json:"src_path"`
 	DstPath          string             `json:"dst_path"`
 	RelFolder        string             `json:"rel_folder"`
@@ -76,6 +77,9 @@ type DryRunPlan struct {
 	TotalFiles            int                          `json:"total_files"`
 	TotalCompanions       int                          `json:"total_companions"`
 	TotalBytes            int64                        `json:"total_bytes"`
+	CopyCount             int                          `json:"copy_count"`
+	MoveCount             int                          `json:"move_count"`
+	DestToDestMoveCount   int                          `json:"dest_to_dest_move_count"`
 	CrossVolumeCount      int                          `json:"cross_volume_count"`
 	ReviewCount           int                          `json:"review_count"`
 	EmbeddedCount         int                          `json:"embedded_count"`
@@ -118,7 +122,7 @@ func PlanApply(
 		mode = ws.ApplyMode
 	}
 	if mode == "" {
-		mode = db.ApplyModeMove
+		mode = db.ApplyModeCopy
 	}
 	compExts := opts.CompanionExtensions
 	if len(compExts) == 0 {
@@ -238,8 +242,22 @@ func PlanApply(
 			})
 		}
 
+		isDestToDest := isUnderDir(it.SourcePath, absDest)
+		opType := db.OpCopy
+		if isDestToDest || mode == db.ApplyModeMove {
+			opType = db.OpMove
+		}
+		if opType == db.OpMove {
+			plan.MoveCount++
+			if isDestToDest {
+				plan.DestToDestMoveCount++
+			}
+		} else {
+			plan.CopyCount++
+		}
+
 		crossVol := isCrossVolume(it.SourcePath, resolvedDst)
-		if mode == db.ApplyModeMove && crossVol {
+		if opType == db.OpMove && crossVol {
 			plan.CrossVolumeCount++
 		}
 
@@ -252,6 +270,7 @@ func PlanApply(
 
 		op := PlannedOp{
 			MediaID:        it.ID,
+			OpType:         opType,
 			SrcPath:        it.SourcePath,
 			DstPath:        resolvedDst,
 			RelFolder:      relFolder,
@@ -438,6 +457,23 @@ func canonicalPathKey(p string) string {
 		return strings.ToLower(clean)
 	}
 	return clean
+}
+
+func isUnderDir(filePath, dirPath string) bool {
+	if strings.TrimSpace(dirPath) == "" || strings.TrimSpace(filePath) == "" {
+		return false
+	}
+	absDir, err := filepath.Abs(dirPath)
+	if err != nil {
+		absDir = filepath.Clean(dirPath)
+	}
+	absFile, err := filepath.Abs(filePath)
+	if err != nil {
+		absFile = filepath.Clean(filePath)
+	}
+	fKey := canonicalPathKey(absFile)
+	dKey := canonicalPathKey(absDir)
+	return fKey == dKey || strings.HasPrefix(fKey, dKey+string(filepath.Separator))
 }
 
 func isCrossVolume(src, dst string) bool {
