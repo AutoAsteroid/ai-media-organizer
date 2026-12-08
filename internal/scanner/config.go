@@ -173,8 +173,8 @@ func DefaultConfig(workspaceID string) Config {
 		IgnorePatterns:        []string{"node_modules", "__pycache__", ".venv"},
 		CompanionExtensions:   []string{".xmp", ".aae"},
 		ThumbnailDir:          thumbDir,
-		ThumbnailMaxDim:       384,
-		ThumbnailQuality:      80,
+		ThumbnailMaxDim:       768,
+		ThumbnailQuality:      88,
 		ExtractVideoKeyframes: true,
 		KeyframePositions:     []float64{0.15, 0.50, 0.85},
 		Perceptual: PerceptualConfig{
@@ -195,7 +195,7 @@ func (c Config) normalized() Config {
 		c.WorkerCount = 16
 	}
 	if c.ThumbnailQuality <= 0 {
-		c.ThumbnailQuality = 80
+		c.ThumbnailQuality = 88
 	}
 	if c.ThumbnailQuality > 100 {
 		c.ThumbnailQuality = 100

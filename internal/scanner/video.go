@@ -154,7 +154,7 @@ func ExtractVideoKeyframes(
 	// Produce the main UI thumbnail from the middle keyframe.
 	if len(kfPaths) > 0 {
 		midPath := kfPaths[len(kfPaths)/2]
-		thumbPath := filepath.Join(cfg.ThumbnailDir, xxhash+".jpg")
+		thumbPath := filepath.Join(cfg.ThumbnailDir, ThumbnailFilename(xxhash, cfg.ThumbnailMaxDim))
 		if info, err := os.Stat(thumbPath); err == nil && info.Size() > 0 {
 			meta.ThumbPath = thumbPath
 		} else if img, err := decodeStillImage(midPath); err == nil {

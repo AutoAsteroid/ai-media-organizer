@@ -78,13 +78,19 @@ func ProcessImage(srcPath, xxhash string, isGIF bool, cfg Config) (ImageMetadata
 	}, nil
 }
 
-// EnsureImageThumbnail writes a resized JPEG thumbnail to <thumbDir>/<xxhash>.jpg
+// ThumbnailFilename returns the dimension-keyed thumbnail filename so upgrading
+// ThumbnailMaxDim automatically invalidates older lower-resolution cached files.
+func ThumbnailFilename(xxhash string, maxDim int) string {
+	return fmt.Sprintf("%s_%d.jpg", xxhash, maxDim)
+}
+
+// EnsureImageThumbnail writes a resized JPEG thumbnail to <thumbDir>/<xxhash>_<maxDim>.jpg
 // if it does not already exist on disk, returning the thumbnail path.
 func EnsureImageThumbnail(img image.Image, thumbDir, xxhash string, maxDim, quality int) (string, error) {
 	if err := os.MkdirAll(thumbDir, 0o755); err != nil {
 		return "", fmt.Errorf("scanner: create thumb dir: %w", err)
 	}
-	thumbPath := filepath.Join(thumbDir, xxhash+".jpg")
+	thumbPath := filepath.Join(thumbDir, ThumbnailFilename(xxhash, maxDim))
 	if info, err := os.Stat(thumbPath); err == nil && info.Size() > 0 {
 		// Content-addressed cache hit: identical xxhash64 reuses existing thumbnail.
 		return thumbPath, nil
@@ -213,7 +219,7 @@ func resizeToMaxDim(src image.Image, maxDim int) image.Image {
 		newH = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
-	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 	return dst
 }
 
