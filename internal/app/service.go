@@ -576,7 +576,7 @@ func (s *Service) SetDuplicateMemberDecision(groupID, mediaID, decision string) 
 }
 
 // QuarantineDuplicates moves selected duplicate media items (and companion sidecars)
-// into <destination>/_Duplicates/ and refreshes duplicate group resolution state.
+// into <destination>/Duplicates/ and recomputes duplicate groups excluding quarantined files.
 func (s *Service) QuarantineDuplicates(workspaceID string, mediaIDs []string) (fsops.BatchResult, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {
@@ -590,17 +590,30 @@ func (s *Service) QuarantineDuplicates(workspaceID string, mediaIDs []string) (f
 	if err != nil {
 		return res, err
 	}
+	s.recomputeWorkspaceDuplicates(ws)
 	s.invalidateSession(ws.ID)
 	return res, nil
 }
 
-// PurgeQuarantine permanently removes quarantined duplicate files after confirmation.
+// PurgeQuarantine permanently removes quarantined duplicate files after confirmation
+// and updates duplicate clusters so purged items remain excluded from perceptual hashing.
 func (s *Service) PurgeQuarantine(workspaceID string, confirmed bool) (fsops.PurgeResult, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {
 		return fsops.PurgeResult{}, err
 	}
-	return fsops.PurgeQuarantine(s.bgCtx(), s.repo, ws, confirmed)
+	res, err := fsops.PurgeQuarantine(s.bgCtx(), s.repo, ws, confirmed)
+	if err != nil {
+		return res, err
+	}
+	s.recomputeWorkspaceDuplicates(ws)
+	s.invalidateSession(ws.ID)
+	return res, nil
+}
+
+func (s *Service) recomputeWorkspaceDuplicates(ws db.Workspace) {
+	cfg := scanner.DefaultConfig(ws.ID)
+	_, _, _ = scanner.New(s.repo, cfg).RecomputeDuplicateGroups(s.bgCtx(), ws)
 }
 
 // GetWorkspaceView returns the current virtual tree, rules, and organizer grid items.
@@ -999,6 +1012,11 @@ func (s *Service) UndoBatch(workspaceID, batchID string) (fsops.UndoSummary, err
 	res, err := fsops.UndoBatch(s.bgCtx(), s.repo, batchID, func(p fsops.ExecProgress) {
 		s.emit("undo:progress", p)
 	})
+	if err == nil && res.BatchType == db.BatchTypeQuarantine {
+		if ws, wsErr := s.repo.GetWorkspace(s.bgCtx(), workspaceID); wsErr == nil {
+			s.recomputeWorkspaceDuplicates(ws)
+		}
+	}
 	s.invalidateSession(workspaceID)
 	return res, err
 }

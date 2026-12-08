@@ -138,6 +138,9 @@ func DiscoverFiles(ctx context.Context, ws db.Workspace, cfg Config) ([]Discover
 			name := d.Name()
 			isRoot := canonicalPathKey(path) == canonicalPathKey(absRoot)
 			lowerName := strings.ToLower(name)
+			if d.IsDir() && IsInDuplicatesDir(path, ws.DestinationPath) {
+				return filepath.SkipDir
+			}
 			if isDestExisting && d.IsDir() && canonicalPathKey(filepath.Dir(path)) == canonicalPathKey(absRoot) &&
 				(lowerName == "duplicates" || lowerName == "review") {
 				return filepath.SkipDir
@@ -240,4 +243,30 @@ func canonicalPathKey(p string) string {
 		return strings.ToLower(clean)
 	}
 	return clean
+}
+
+// IsInDuplicatesDir reports whether filePath is inside <destPath>/Duplicates or
+// legacy <destPath>/_Duplicates so quarantined files are never re-scanned or
+// included in perceptual/exact duplicate hashing.
+func IsInDuplicatesDir(filePath, destPath string) bool {
+	if strings.TrimSpace(destPath) == "" || strings.TrimSpace(filePath) == "" {
+		return false
+	}
+	absDest, err := filepath.Abs(destPath)
+	if err != nil {
+		absDest = filepath.Clean(destPath)
+	}
+	absFile, err := filepath.Abs(filePath)
+	if err != nil {
+		absFile = filepath.Clean(filePath)
+	}
+	fKey := canonicalPathKey(absFile)
+	sep := string(filepath.Separator)
+	for _, dirName := range []string{"Duplicates", "_Duplicates"} {
+		dKey := canonicalPathKey(filepath.Join(absDest, dirName))
+		if fKey == dKey || strings.HasPrefix(fKey, dKey+sep) {
+			return true
+		}
+	}
+	return false
 }

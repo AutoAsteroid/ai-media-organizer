@@ -106,4 +106,24 @@ func TestDiscoverFilesFiltersAndDestinationIndex(t *testing.T) {
 	if byName["photo.jpg"].IsDestinationExisting {
 		t.Fatal("expected photo.jpg to be flagged IsDestinationExisting=false")
 	}
+	if !scanner.IsInDuplicatesDir(filepath.Join(dst, "Duplicates", "dupe.jpg"), dst) ||
+		scanner.IsInDuplicatesDir(filepath.Join(src, "Duplicates", "keep.jpg"), dst) {
+		t.Fatal("unexpected IsInDuplicatesDir boundary check result")
+	}
+
+	// Even if a source root includes the parent of dst, <dst>/Duplicates must still be excluded.
+	wsOverlap := db.Workspace{
+		ID:              "ws-overlap",
+		SourcePaths:     []string{root},
+		DestinationPath: dst,
+	}
+	overlapFound, err := scanner.DiscoverFiles(context.Background(), wsOverlap, cfg)
+	if err != nil {
+		t.Fatalf("DiscoverFiles overlap: %v", err)
+	}
+	for _, f := range overlapFound {
+		if f.Filename == "dupe.jpg" {
+			t.Fatalf("expected <dst>/Duplicates/dupe.jpg excluded even on overlapping source root, got %+v", f)
+		}
+	}
 }

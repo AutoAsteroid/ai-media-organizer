@@ -254,10 +254,36 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		t.Fatalf("expected 404 for mismatched workspace ID, got %d", recWrongWS.Code)
 	}
 
-	// Quarantine moves beach.png into Duplicates/ and surfaces it inside the Duplicates folder in GetWorkspaceView.
-	qRes, err := svc.QuarantineDuplicates(ws.ID, []string{modeCView.Items[0].MediaID})
-	if err != nil || qRes.Succeeded != 2 {
+	// Quarantine moves beach.png into Duplicates/ and surfaces it inside the Duplicates folder in GetWorkspaceView,
+	// and automatically clears resolved duplicate groups from perceptual/exact duplicate views.
+	dupCopyPath := filepath.Join(src, "beach_dup.png")
+	if raw, rErr := os.ReadFile(imgPath); rErr != nil {
+		t.Fatal(rErr)
+	} else if wErr := os.WriteFile(dupCopyPath, raw, 0o644); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if resDupScan, err := svc.ScanWorkspace(ws.ID); err != nil || resDupScan.ExactGroups != 1 {
+		t.Fatalf("expected 1 exact duplicate group before quarantine, got %+v err=%v", resDupScan, err)
+	}
+	groupsBeforeQ, err := svc.GetDuplicateGroups(ws.ID, "")
+	if err != nil || len(groupsBeforeQ) != 1 {
+		t.Fatalf("GetDuplicateGroups before quarantine: %+v err=%v", groupsBeforeQ, err)
+	}
+	var toQuarantine []string
+	for _, m := range groupsBeforeQ[0].Members {
+		if m.MediaID != groupsBeforeQ[0].KeeperMediaID {
+			toQuarantine = append(toQuarantine, m.MediaID)
+		}
+	}
+	qRes, err := svc.QuarantineDuplicates(ws.ID, toQuarantine)
+	if err != nil || qRes.Succeeded == 0 {
 		t.Fatalf("QuarantineDuplicates: %+v err=%v", qRes, err)
+	}
+	if groupsAfterQ, err := svc.GetDuplicateGroups(ws.ID, ""); err != nil || len(groupsAfterQ) != 0 {
+		t.Fatalf("expected 0 active duplicate groups after quarantine, got %+v err=%v", groupsAfterQ, err)
+	}
+	if percAfterQ, err := svc.RecomputePerceptualDuplicates(ws.ID, 60); err != nil || len(percAfterQ) != 0 {
+		t.Fatalf("expected 0 perceptual groups after quarantine even at 60%%, got %+v err=%v", percAfterQ, err)
 	}
 	dupView, err := svc.GetWorkspaceView(ws.ID)
 	if err != nil {
@@ -271,6 +297,12 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	}
 	if dupFolderCount != 1 || dupView.BySource["duplicate"] != 1 {
 		t.Fatalf("expected 1 item in Duplicates tree folder, got count=%d bySource=%+v", dupFolderCount, dupView.BySource)
+	}
+	if purgeRes, err := svc.PurgeQuarantine(ws.ID, true); err != nil || purgeRes.PurgedFiles == 0 {
+		t.Fatalf("PurgeQuarantine: %+v err=%v", purgeRes, err)
+	}
+	if groupsAfterPurge, err := svc.GetDuplicateGroups(ws.ID, ""); err != nil || len(groupsAfterPurge) != 0 {
+		t.Fatalf("expected 0 duplicate groups after purge, got %+v err=%v", groupsAfterPurge, err)
 	}
 
 	// RenameWorkspace updates the display name cleanly and DeleteWorkspace removes it.

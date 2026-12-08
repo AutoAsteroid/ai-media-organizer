@@ -69,6 +69,9 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 	ws.SourcePaths = []string{src}
 	ws.DestinationPath = dst
 	ws.IndexExistingDest = true
+	if err := r.UpdateWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
 
 	// Write two exact byte-identical PNGs + one perceptually similar resized PNG + one distinct PNG + one PDF.
 	imgBig := makeGradient(256, 256, false)
@@ -160,5 +163,54 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 	})
 	if err != nil || len(looseGroups) != 1 {
 		t.Fatalf("expected 1 perceptual group at 75%% similarity, got %d err=%v", len(looseGroups), err)
+	}
+
+	// Items residing inside <dst>/Duplicates/ must be excluded from perceptual hashing even if marked active,
+	// and deleting p3 on disk + re-scanning must clear the perceptual group cleanly.
+	if err := os.Remove(p3); err != nil {
+		t.Fatal(err)
+	}
+	dupDir := filepath.Join(dst, "Duplicates")
+	if err := os.MkdirAll(dupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dupCopy := filepath.Join(dupDir, "quarantined_copy.png")
+	fDup, err := os.Create(dupCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = png.Encode(fDup, imgBig)
+	_ = fDup.Close()
+	ph := scanner.ComputePHash64(imgBig)
+	dh := scanner.ComputeDHash64(imgBig)
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{{
+		ID:             "dup_dir_item",
+		WorkspaceID:    ws.ID,
+		SourcePath:     dupCopy,
+		Filename:       "quarantined_copy.png",
+		Extension:      ".png",
+		MediaType:      db.MediaTypeImage,
+		SizeBytes:      100,
+		XXHash64:       "distincthash",
+		PHash64:        &ph,
+		DHash64:        &dh,
+		FileModifiedAt: time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := sc.ScanWorkspace(ctx, ws)
+	if err != nil {
+		t.Fatalf("ScanWorkspace after delete: %v", err)
+	}
+	if res3.PerceptualGroups != 0 {
+		t.Fatalf("expected 0 perceptual groups when p3 is deleted and only Duplicates/ has copy, got %d", res3.PerceptualGroups)
+	}
+	afterRecompute, err := sc.RecomputePerceptualDuplicates(ctx, ws.ID, scanner.PerceptualConfig{
+		SimilarityPercent:      &loosePct,
+		Mode:                   scanner.MatchBothAverage,
+		ExcludeExactDuplicates: true,
+	})
+	if err != nil || len(afterRecompute) != 0 {
+		t.Fatalf("expected RecomputePerceptualDuplicates to exclude Duplicates/, got %+v err=%v", afterRecompute, err)
 	}
 }

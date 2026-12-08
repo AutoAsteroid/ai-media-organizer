@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -168,44 +169,79 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 		}
 	}
 
+	// Mark active items that no longer exist on disk as 'missing' so re-scans
+	// clear externally deleted/moved files out of duplicates and organizer views.
+	seenPaths := make(map[string]struct{}, len(discovered))
+	for _, f := range discovered {
+		seenPaths[canonicalPathKey(f.Path)] = struct{}{}
+	}
+	for _, prev := range existingItems {
+		if prev.Status != db.MediaStatusActive {
+			continue
+		}
+		if _, ok := seenPaths[canonicalPathKey(prev.SourcePath)]; ok {
+			continue
+		}
+		if _, statErr := os.Stat(prev.SourcePath); os.IsNotExist(statErr) {
+			_ = s.repo.UpdateMediaStatus(ctx, prev.ID, db.MediaStatusMissing)
+		}
+	}
+
 	emitProgress(cfg, ScanProgress{Phase: "dedup", Processed: len(items), Total: len(items)})
 
-	allActive, err := s.repo.ListMediaItems(ctx, db.MediaFilter{
-		WorkspaceID: ws.ID,
-		Status:      db.MediaStatusActive,
-	})
+	exactCount, perceptualCount, err := s.RecomputeDuplicateGroups(ctx, ws)
 	if err != nil {
-		return res, fmt.Errorf("scanner: reload active media for dedup: %w", err)
+		return res, err
 	}
-
-	exactGroups := FindExactDuplicates(allActive, cfg.AutoKeepPriority)
-	if err := s.repo.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, exactGroups); err != nil {
-		return res, fmt.Errorf("scanner: save exact duplicate groups: %w", err)
-	}
-	res.ExactGroups = len(exactGroups)
-
-	perceptualCfg := cfg.Perceptual
-	if perceptualCfg.SimilarityPercent == nil && ws.PerceptualThreshold >= 0 {
-		perceptualCfg.MaxHamming = ws.PerceptualThreshold
-	}
-	perceptualGroups := FindPerceptualDuplicates(allActive, perceptualCfg, cfg.AutoKeepPriority)
-	if err := s.repo.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupPerceptual, perceptualGroups); err != nil {
-		return res, fmt.Errorf("scanner: save perceptual duplicate groups: %w", err)
-	}
-	res.PerceptualGroups = len(perceptualGroups)
+	res.ExactGroups = exactCount
+	res.PerceptualGroups = perceptualCount
 
 	emitProgress(cfg, ScanProgress{Phase: "done", Processed: len(items), Total: len(items), ErrorCount: len(res.Errors)})
 	return res, nil
 }
 
+// RecomputeDuplicateGroups recalculates both exact and perceptual duplicate groups
+// over active workspace items, automatically excluding quarantined/purged items and
+// anything inside the Duplicates/ directory.
+func (s *Scanner) RecomputeDuplicateGroups(ctx context.Context, ws db.Workspace) (int, int, error) {
+	cfg := s.cfg.normalized()
+	allActive, err := s.repo.ListMediaItems(ctx, db.MediaFilter{
+		WorkspaceID: ws.ID,
+		Status:      db.MediaStatusActive,
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("scanner: reload active media for dedup: %w", err)
+	}
+	eligible := filterActiveNonQuarantinePath(allActive, ws.DestinationPath)
+
+	exactGroups := FindExactDuplicates(eligible, cfg.AutoKeepPriority)
+	if err := s.repo.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, exactGroups); err != nil {
+		return 0, 0, fmt.Errorf("scanner: save exact duplicate groups: %w", err)
+	}
+
+	perceptualCfg := cfg.Perceptual
+	if perceptualCfg.SimilarityPercent == nil && ws.PerceptualThreshold >= 0 {
+		perceptualCfg.MaxHamming = ws.PerceptualThreshold
+	}
+	perceptualGroups := FindPerceptualDuplicates(eligible, perceptualCfg, cfg.AutoKeepPriority)
+	if err := s.repo.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupPerceptual, perceptualGroups); err != nil {
+		return 0, 0, fmt.Errorf("scanner: save perceptual duplicate groups: %w", err)
+	}
+	return len(exactGroups), len(perceptualGroups), nil
+}
+
 // RecomputePerceptualDuplicates re-clusters already-scanned active images and GIFs
 // in SQLite using updated similarity settings—allowing instant UI slider updates
-// without touching disk.
+// while automatically excluding moved/purged items and the Duplicates directory.
 func (s *Scanner) RecomputePerceptualDuplicates(
 	ctx context.Context,
 	workspaceID string,
 	opts PerceptualConfig,
 ) ([]db.DuplicateGroupWithMembers, error) {
+	ws, err := s.repo.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("scanner: lookup workspace: %w", err)
+	}
 	active, err := s.repo.ListMediaItems(ctx, db.MediaFilter{
 		WorkspaceID: workspaceID,
 		Status:      db.MediaStatusActive,
@@ -213,11 +249,26 @@ func (s *Scanner) RecomputePerceptualDuplicates(
 	if err != nil {
 		return nil, fmt.Errorf("scanner: list active media: %w", err)
 	}
-	groups := FindPerceptualDuplicates(active, opts, s.cfg.AutoKeepPriority)
+	eligible := filterActiveNonQuarantinePath(active, ws.DestinationPath)
+	groups := FindPerceptualDuplicates(eligible, opts, s.cfg.AutoKeepPriority)
 	if err := s.repo.ReplaceDuplicateGroups(ctx, workspaceID, db.DuplicateGroupPerceptual, groups); err != nil {
 		return nil, fmt.Errorf("scanner: replace perceptual groups: %w", err)
 	}
 	return s.repo.ListDuplicateGroups(ctx, workspaceID, db.DuplicateGroupPerceptual, false)
+}
+
+func filterActiveNonQuarantinePath(items []db.MediaItem, destPath string) []db.MediaItem {
+	out := make([]db.MediaItem, 0, len(items))
+	for _, it := range items {
+		if it.Status != db.MediaStatusActive {
+			continue
+		}
+		if IsInDuplicatesDir(it.SourcePath, destPath) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 func processDiscoveredFile(
