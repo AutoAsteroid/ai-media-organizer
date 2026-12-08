@@ -390,3 +390,44 @@ export interface SemanticSearchResultDTO {
   score: number;
   similarity_pct: number;
 }
+
+export interface RenamePatternRequest {
+  pattern: string;
+  space_replacer: "_" | "-" | "keep";
+  scope: "all" | "assigned" | "folder";
+  folder_id: string;
+  sort_order: "date" | "filename";
+  seq_start?: number;
+  seq_pad_width?: number;
+}
+
+export interface RenamePreviewRow {
+  media_id: string;
+  thumb_url: string;
+  media_type: string;
+  src_path: string;
+  current_name: string;
+  new_name: string;
+  dst_path: string;
+  category: string;
+  ai_tag: string;
+  date_taken_iso: string;
+  companion_count: number;
+  companion_exts?: string[];
+  status: "ready" | "collision_resolved" | "unchanged" | "missing_source" | "error";
+  collision: boolean;
+  collided_from?: string;
+  status_note?: string;
+}
+
+export interface BatchRenamePreview {
+  workspace_id: string;
+  pattern: string;
+  total_files: number;
+  rename_count: number;
+  unchanged_count: number;
+  collision_count: number;
+  missing_count: number;
+  companion_count: number;
+  rows: RenamePreviewRow[];
+}

@@ -1455,19 +1455,84 @@ func (s *Service) GetSearchSuggestions(workspaceID string) ([]string, error) {
 		return nil, err
 	}
 
+	modelID, loadedEmb := s.loadedSearchEmbedder(ws.AIModel)
+	return classifier.SuggestSearchQueries(s.bgCtx(), s.repo, loadedEmb, s.queryVecCache, ws.ID, modelID)
+}
+
+func (s *Service) loadedSearchEmbedder(fallbackModel string) (string, ai.Embedder) {
 	s.mu.Lock()
 	emb := s.embedder
 	s.mu.Unlock()
+	if emb == nil {
+		return fallbackModel, nil
+	}
+	if st, err := emb.Health(s.bgCtx()); err == nil && st.LoadedModel != "" {
+		return st.LoadedModel, emb
+	}
+	return fallbackModel, nil
+}
 
-	modelID := ws.AIModel
-	var loadedEmb ai.Embedder
-	if emb != nil {
-		if st, err := emb.Health(s.bgCtx()); err == nil && st.LoadedModel != "" {
-			modelID = st.LoadedModel
-			loadedEmb = emb
+func (s *Service) resolveRenameTags(ws db.Workspace, pattern string) map[string]string {
+	effectivePattern := strings.TrimSpace(pattern)
+	if effectivePattern == "" {
+		effectivePattern = fsops.DefaultRenamePattern
+	}
+	if !strings.Contains(effectivePattern, "{tag}") {
+		return nil
+	}
+	modelID, loadedEmb := s.loadedSearchEmbedder(ws.AIModel)
+	return classifier.ResolveCachedAITags(s.bgCtx(), s.repo, loadedEmb, s.queryVecCache, ws.ID, modelID)
+}
+
+// PreviewBatchRename computes a live in-memory before-and-after rename table for Smart Renamer
+// without modifying any files on disk.
+func (s *Service) PreviewBatchRename(workspaceID string, req fsops.RenamePatternRequest) (fsops.BatchRenamePreview, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return fsops.BatchRenamePreview{}, err
+	}
+	tagMap := s.resolveRenameTags(ws, req.Pattern)
+	preview, err := fsops.PlanBatchRename(s.bgCtx(), s.repo, ws, req, fsops.PlanRenameOptions{
+		TagByMedia: tagMap,
+	})
+	if err != nil {
+		return fsops.BatchRenamePreview{}, err
+	}
+
+	items, err := s.repo.ListMediaItems(s.bgCtx(), db.MediaFilter{
+		WorkspaceID: ws.ID,
+		Status:      db.MediaStatusActive,
+	})
+	if err == nil {
+		thumbByID := make(map[string]string, len(items))
+		for _, it := range items {
+			thumbByID[it.ID] = ThumbURL(ws.ID, it.ThumbPath)
+		}
+		for i := range preview.Rows {
+			preview.Rows[i].ThumbURL = thumbByID[preview.Rows[i].MediaID]
 		}
 	}
-	return classifier.SuggestSearchQueries(s.bgCtx(), s.repo, loadedEmb, s.queryVecCache, ws.ID, modelID)
+	return preview, nil
+}
+
+// ApplyBatchRename executes planned in-place file and companion (.xmp/.aae) renames cleanly,
+// keeps SQLite media_items and assignments paths synchronized, and logs into Batch Undo History.
+func (s *Service) ApplyBatchRename(workspaceID string, req fsops.RenamePatternRequest) (fsops.BatchResult, error) {
+	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
+	if err != nil {
+		return fsops.BatchResult{}, err
+	}
+	tagMap := s.resolveRenameTags(ws, req.Pattern)
+	res, err := fsops.ExecuteBatchRename(s.bgCtx(), s.repo, ws, req, fsops.PlanRenameOptions{
+		TagByMedia: tagMap,
+	}, func(p fsops.ExecProgress) {
+		s.emit("apply:progress", p)
+	})
+	if err != nil {
+		return res, err
+	}
+	s.invalidateSession(ws.ID)
+	return res, nil
 }
 
 func (s *Service) getSession(workspaceID string) (*classifier.Session, db.Workspace, error) {

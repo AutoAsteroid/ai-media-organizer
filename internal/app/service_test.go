@@ -19,6 +19,7 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/app"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/fsops"
 )
 
 type stubAI struct {
@@ -759,5 +760,90 @@ func TestServiceSearchSemanticAndFindSimilar(t *testing.T) {
 	}
 	if len(suggestions) < 3 || suggestions[0] != "Landscapes" {
 		t.Fatalf("expected Landscapes first plus matched suggestions, got %v", suggestions)
+	}
+}
+
+func TestServicePreviewAndApplyBatchRenameWithCachedTagAndUndo(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	imgPath := filepath.Join(srcDir, "IMG_TEST.PNG")
+	xmpPath := filepath.Join(srcDir, "IMG_TEST.xmp")
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	if err := png.Encode(f, im); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := os.WriteFile(xmpPath, []byte("<xmp>meta</xmp>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := app.NewService(app.ServiceConfig{
+		Store:        store,
+		ThumbBaseDir: t.TempDir(),
+		Embedder:     &stubAI{cached: true},
+		ModelManager: &stubAI{cached: true},
+	})
+	ws, err := svc.CreateWorkspace(app.CreateWorkspaceRequest{
+		Name:            "SmartRenamerSvc",
+		SourcePaths:     []string{srcDir},
+		DestinationPath: dstDir,
+		AIModel:         "ViT-B-32",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ScanWorkspace(ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EmbedWorkspace(ws.ID, "ViT-B-32", false); err != nil {
+		t.Fatal(err)
+	}
+
+	req := fsops.RenamePatternRequest{
+		Pattern: "{date}_{tag}_{seq}",
+		Scope:   "all",
+	}
+	prev, err := svc.PreviewBatchRename(ws.ID, req)
+	if err != nil {
+		t.Fatalf("PreviewBatchRename: %v", err)
+	}
+	if prev.TotalFiles != 1 || prev.RenameCount != 1 || prev.Rows[0].ThumbURL == "" {
+		t.Fatalf("unexpected rename preview: %+v", prev)
+	}
+	if prev.Rows[0].AITag == "" || prev.Rows[0].AITag == "Untagged" {
+		t.Fatalf("expected resolved cached AI tag, got %+v", prev.Rows[0])
+	}
+
+	batchRes, err := svc.ApplyBatchRename(ws.ID, req)
+	if err != nil {
+		t.Fatalf("ApplyBatchRename: %v", err)
+	}
+	if batchRes.Failed != 0 || batchRes.Succeeded != 2 {
+		t.Fatalf("expected 2 ops (image + .xmp), got %+v", batchRes)
+	}
+
+	// Ensure UndoBatch reverts the rename batch via Batch Undo History cleanly.
+	undoSum, err := svc.UndoBatch(ws.ID, batchRes.Batch.ID)
+	if err != nil {
+		t.Fatalf("UndoBatch: %v", err)
+	}
+	if undoSum.UndoneOps != 2 || undoSum.FailedOps != 0 {
+		t.Fatalf("expected 2 undone ops, got %+v", undoSum)
+	}
+	if _, err := os.Stat(imgPath); err != nil {
+		t.Fatalf("expected original image restored after undo: %v", err)
+	}
+	if _, err := os.Stat(xmpPath); err != nil {
+		t.Fatalf("expected original xmp restored after undo: %v", err)
 	}
 }

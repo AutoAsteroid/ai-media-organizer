@@ -69,6 +69,40 @@ func UndoBatch(
 	}
 	now := time.Now().UTC()
 
+	// Stage any OpMove/OpQuarantineDup targets that overlap another operation's
+	// SrcPath in the same batch (swaps/cycles or Windows case-only renames).
+	srcKeysInBatch := make(map[string]struct{}, len(ops))
+	for _, op := range ops {
+		if op.Status == db.OpStatusApplied && (op.OpType == db.OpMove || op.OpType == db.OpQuarantineDup) && op.SrcPath != "" {
+			srcKeysInBatch[canonicalPathKey(op.SrcPath)] = struct{}{}
+		}
+	}
+	stagedUndoPaths := make(map[string]string)
+	for _, op := range ops {
+		if op.Status != db.OpStatusApplied || (op.OpType != db.OpMove && op.OpType != db.OpQuarantineDup) {
+			continue
+		}
+		if _, overlaps := srcKeysInBatch[canonicalPathKey(op.DstPath)]; !overlaps {
+			continue
+		}
+		if _, err := os.Stat(op.DstPath); err != nil {
+			continue
+		}
+		if op.ExpectedXXHash != "" {
+			actual, err := scanner.ComputeXXHash64(op.DstPath)
+			if err != nil || actual != op.ExpectedXXHash {
+				continue
+			}
+		}
+		tmpPath := tempRenameStagePath(op.DstPath)
+		if err := moveFilePreserveMtime(op.DstPath, tmpPath, op.ExpectedXXHash); err == nil {
+			stagedUndoPaths[op.ID] = tmpPath
+			if op.MediaID != nil && !op.IsCompanion {
+				_ = r.RelocateMovedMedia(ctx, *op.MediaID, tmpPath, false)
+			}
+		}
+	}
+
 	for idx, op := range ops {
 		if err := ctx.Err(); err != nil {
 			break
@@ -94,7 +128,7 @@ func UndoBatch(
 			})
 		}
 
-		status, reason := revertSingleOp(ctx, r, op)
+		status, reason := revertSingleOpWithSource(ctx, r, op, stagedUndoPaths[op.ID])
 		_ = r.UpdateOperationStatus(ctx, op.ID, status, reason, &now)
 
 		switch status {
@@ -138,6 +172,10 @@ func UndoBatch(
 }
 
 func revertSingleOp(ctx context.Context, r *repo.Repo, op db.OperationLog) (db.OpStatus, string) {
+	return revertSingleOpWithSource(ctx, r, op, "")
+}
+
+func revertSingleOpWithSource(ctx context.Context, r *repo.Repo, op db.OperationLog, stagedDst string) (db.OpStatus, string) {
 	switch op.OpType {
 	case db.OpMkdir:
 		err := os.Remove(op.DstPath)
@@ -163,19 +201,25 @@ func revertSingleOp(ctx context.Context, r *repo.Repo, op db.OperationLog) (db.O
 		return db.OpStatusUndone, ""
 
 	case db.OpMove, db.OpQuarantineDup:
-		if _, err := os.Stat(op.DstPath); os.IsNotExist(err) {
+		currentDst := op.DstPath
+		if stagedDst != "" {
+			currentDst = stagedDst
+		}
+		if _, err := os.Stat(currentDst); os.IsNotExist(err) {
 			return db.OpStatusSkippedMissing, "file missing from destination (moved or deleted externally)"
 		}
 		if op.ExpectedXXHash != "" {
-			actual, err := scanner.ComputeXXHash64(op.DstPath)
+			actual, err := scanner.ComputeXXHash64(currentDst)
 			if err != nil || actual != op.ExpectedXXHash {
 				return db.OpStatusSkippedModified, "file hash changed externally since Apply"
 			}
 		}
 		if _, err := os.Stat(op.SrcPath); err == nil {
-			return db.OpStatusSkippedConflict, "original source path is already occupied"
+			if canonicalPathKey(op.SrcPath) != canonicalPathKey(currentDst) {
+				return db.OpStatusSkippedConflict, "original source path is already occupied"
+			}
 		}
-		if err := moveFilePreserveMtime(op.DstPath, op.SrcPath, op.ExpectedXXHash); err != nil {
+		if err := moveFilePreserveMtime(currentDst, op.SrcPath, op.ExpectedXXHash); err != nil {
 			return db.OpStatusFailed, err.Error()
 		}
 		if op.MediaID != nil && !op.IsCompanion {
@@ -184,6 +228,7 @@ func revertSingleOp(ctx context.Context, r *repo.Repo, op db.OperationLog) (db.O
 				_ = r.RelocateMediaWithStatus(ctx, *op.MediaID, op.SrcPath, false, db.MediaStatusActive)
 			case db.OpMove:
 				_ = r.RelocateMovedMedia(ctx, *op.MediaID, op.SrcPath, false)
+				updateAssignmentFilename(ctx, r, *op.MediaID, filepath.Base(op.SrcPath))
 			}
 		}
 		return db.OpStatusUndone, ""

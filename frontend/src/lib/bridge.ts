@@ -3,6 +3,7 @@ import type {
   ApplyBatch,
   AutoDiscoverPreviewDTO,
   AutoDiscoverRequest,
+  BatchRenamePreview,
   BatchResult,
   ClassifyRequest,
   CreateWorkspaceRequest,
@@ -13,6 +14,7 @@ import type {
   ModelDownloadProgress,
   OllamaStatusDTO,
   PurgeResult,
+  RenamePatternRequest,
   RuleDTO,
   SaveRuleRequest,
   ScanResult,
@@ -65,6 +67,8 @@ interface WailsServiceBinding {
   FindSimilar(workspaceID: string, mediaID: string, limit: number): Promise<SemanticSearchResultDTO[]>;
   FindSimilarWithMinScore(workspaceID: string, mediaID: string, limit: number, minScore: number): Promise<SemanticSearchResultDTO[]>;
   GetSearchSuggestions(workspaceID: string): Promise<string[]>;
+  PreviewBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<BatchRenamePreview>;
+  ApplyBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<BatchResult>;
 }
 
 declare global {

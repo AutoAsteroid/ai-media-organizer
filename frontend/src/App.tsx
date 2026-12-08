@@ -10,6 +10,7 @@ import {
   History,
   Home,
   LayoutGrid,
+  PenLine,
   Pencil,
   ScanSearch,
   Search,
@@ -34,6 +35,7 @@ import { ModelConsentModal } from "./components/ModelConsentModal";
 import { DuplicatesTab } from "./components/DuplicatesTab";
 import { OrganizerSplitPane } from "./components/OrganizerSplitPane";
 import { SemanticSearchTab, type FindSimilarTrigger } from "./components/SemanticSearchTab";
+import { SmartRenamerTab } from "./components/SmartRenamerTab";
 import { DryRunAndHistoryModal } from "./components/DryRunAndHistoryModal";
 
 export default function App() {
@@ -42,7 +44,7 @@ export default function App() {
   const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
   const [view, setView] = useState<WorkspaceViewDTO | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDTO[]>([]);
-  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates" | "search">("organizer");
+  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates" | "search" | "renamer">("organizer");
   const [similarTrigger, setSimilarTrigger] = useState<FindSimilarTrigger | null>(null);
 
   const [showNewWS, setShowNewWS] = useState(false);
@@ -584,6 +586,14 @@ export default function App() {
           >
             <Search className="h-3.5 w-3.5" /> Semantic Search
           </button>
+          <button
+            onClick={() => setActiveTab("renamer")}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ${
+              activeTab === "renamer" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <PenLine className="h-3.5 w-3.5" /> Smart Renamer
+          </button>
         </div>
       )}
 
@@ -612,6 +622,16 @@ export default function App() {
             similarityPercent={activeWS.similarity_percent || 90}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
             onSimilarityChange={(pct) => void handleSimilarityChange(pct)}
+          />
+        ) : activeTab === "renamer" ? (
+          <SmartRenamerTab
+            workspace={activeWS}
+            folders={view?.folders || []}
+            totalItems={view?.total_items || 0}
+            embeddedCount={(view?.items || []).filter((it) => it.has_embedding).length}
+            loadedModel={health?.sidecar_status.loaded_model || ""}
+            onEnsureEmbeddings={ensureEmbeddingsReady}
+            onRefresh={() => void refreshWorkspaceData(activeWS.id)}
           />
         ) : activeTab === "search" ? (
           <SemanticSearchTab

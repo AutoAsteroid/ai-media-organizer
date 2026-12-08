@@ -453,28 +453,7 @@ func SuggestSearchQueries(
 	}
 
 	tags := DefaultSearchSuggestionTags()
-	tagVecs := make(map[string][]float32, len(tags))
-	var missing []string
-	for _, tag := range tags {
-		if v, ok := cache.Get(targetModel, tag); ok && len(v) > 0 {
-			tagVecs[tag] = v
-		} else {
-			missing = append(missing, tag)
-		}
-	}
-
-	if len(missing) > 0 && emb != nil {
-		if vecs, err := emb.EmbedTexts(ctx, missing); err == nil && len(vecs) == len(missing) {
-			for i, tag := range missing {
-				if len(vecs[i]) == 0 {
-					continue
-				}
-				norm := ai.NormalizeL2(vecs[i])
-				tagVecs[tag] = norm
-				cache.Set(targetModel, tag, norm)
-			}
-		}
-	}
+	tagVecs := loadSuggestionTagVectors(ctx, emb, cache, targetModel, tags)
 
 	type scoredTag struct {
 		tag       string
@@ -561,4 +540,91 @@ func SuggestSearchQueries(
 		}
 	}
 	return pills, nil
+}
+
+func loadSuggestionTagVectors(
+	ctx context.Context,
+	emb ai.Embedder,
+	cache *QueryVectorCache,
+	modelID string,
+	tags []string,
+) map[string][]float32 {
+	tagVecs := make(map[string][]float32, len(tags))
+	var missing []string
+	for _, tag := range tags {
+		if v, ok := cache.Get(modelID, tag); ok && len(v) > 0 {
+			tagVecs[tag] = v
+		} else {
+			missing = append(missing, tag)
+		}
+	}
+	if len(missing) > 0 && emb != nil {
+		if vecs, err := emb.EmbedTexts(ctx, missing); err == nil && len(vecs) == len(missing) {
+			for i, tag := range missing {
+				if len(vecs[i]) == 0 {
+					continue
+				}
+				norm := ai.NormalizeL2(vecs[i])
+				tagVecs[tag] = norm
+				cache.Set(modelID, tag, norm)
+			}
+		}
+	}
+	return tagVecs
+}
+
+// ResolveCachedAITags returns the highest-scoring curated vocabulary tag for each
+// item with a stored embedding in workspaceID, using cached tag vectors (or the already-loaded
+// text encoder if available) with zero new image inference.
+func ResolveCachedAITags(
+	ctx context.Context,
+	r *repo.Repo,
+	emb ai.Embedder,
+	cache *QueryVectorCache,
+	workspaceID, modelID string,
+) map[string]string {
+	embs, err := r.ListWorkspaceEmbeddings(ctx, workspaceID)
+	if err != nil || len(embs) == 0 {
+		return nil
+	}
+	targetModel := strings.TrimSpace(modelID)
+	if targetModel == "" {
+		targetModel = embs[0].ModelName
+	}
+
+	tags := DefaultSearchSuggestionTags()
+	tagVecs := loadSuggestionTagVectors(ctx, emb, cache, targetModel, tags)
+	if len(tagVecs) == 0 {
+		return nil
+	}
+
+	out := make(map[string]string, len(embs))
+	for _, e := range embs {
+		if len(e.Vector) == 0 {
+			continue
+		}
+		if targetModel != "" && e.ModelName != "" && e.ModelName != targetModel {
+			continue
+		}
+		bestTag := ""
+		bestScore := 0.0
+		for _, tag := range tags {
+			tVec := tagVecs[tag]
+			if len(tVec) != len(e.Vector) {
+				continue
+			}
+			sc := ai.CosineSimilarity(tVec, e.Vector)
+			if math.IsNaN(sc) || math.IsInf(sc, 0) {
+				continue
+			}
+			if sc > bestScore {
+				bestScore = sc
+				bestTag = tag
+			}
+		}
+		if bestTag != "" {
+			out[e.MediaID] = bestTag
+		}
+	}
+	return out
 }
