@@ -193,11 +193,16 @@ func (m *SidecarManager) Start(ctx context.Context) (*HTTPClient, error) {
 	if m.cfg.SidecarDir == "" {
 		m.cfg.SidecarDir = ManagedSidecarDir()
 	}
-	if err := sidecar.ExtractTo(m.cfg.SidecarDir); err != nil {
+	absSidecarDir, err := filepath.Abs(m.cfg.SidecarDir)
+	if err != nil {
+		return nil, fmt.Errorf("ai: resolve sidecar dir: %w", err)
+	}
+	m.cfg.SidecarDir = absSidecarDir
+	if err := sidecar.ExtractTo(absSidecarDir); err != nil {
 		return nil, err
 	}
 
-	py, err := ResolvePython(m.cfg.SidecarDir, m.cfg.PythonPath)
+	py, err := ResolvePython(absSidecarDir, m.cfg.PythonPath)
 	if err != nil {
 		return nil, err
 	}

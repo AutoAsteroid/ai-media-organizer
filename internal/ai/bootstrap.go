@@ -170,6 +170,9 @@ func EnsureUV(
 	return targetBin, nil
 }
 
+// BootstrapCmdRunner executes an external command (overridable in unit tests).
+type BootstrapCmdRunner func(ctx context.Context, dir, bin string, args []string, onLine func(string)) error
+
 // BootstrapSidecar extracts the embedded sidecar files, downloads standalone uv
 // if missing, provisions a managed Python venv, and installs requirements.txt
 // (selecting CUDA PyTorch on Windows/Linux NVIDIA GPUs). Requires allowInstall=true.
@@ -179,24 +182,50 @@ func BootstrapSidecar(
 	allowInstall bool,
 	progressFn func(ModelDownloadProgress),
 ) (string, error) {
+	return BootstrapSidecarWithDeps(ctx, cfg, allowInstall, progressFn, nil, nil)
+}
+
+// BootstrapSidecarWithDeps is the testable core of BootstrapSidecar allowing
+// custom command runners and dependency checks while always normalizing paths to
+// absolute paths.
+func BootstrapSidecarWithDeps(
+	ctx context.Context,
+	cfg SidecarConfig,
+	allowInstall bool,
+	progressFn func(ModelDownloadProgress),
+	runner BootstrapCmdRunner,
+	depsChecker func(ctx context.Context, pythonPath, sidecarDir string) error,
+) (string, error) {
 	if !allowInstall {
 		return "", fmt.Errorf("%w: explicit user consent is required to install the local AI runtime", ErrConsentRequired)
 	}
 	if cfg.SidecarDir == "" {
 		cfg.SidecarDir = ManagedSidecarDir()
 	}
+	absSidecarDir, err := filepath.Abs(cfg.SidecarDir)
+	if err != nil {
+		return "", fmt.Errorf("ai: resolve sidecar dir %q: %w", cfg.SidecarDir, err)
+	}
 	if cfg.ToolsDir == "" {
-		cfg.ToolsDir = DefaultSidecarConfig(cfg.SidecarDir).ToolsDir
+		cfg.ToolsDir = DefaultSidecarConfig(absSidecarDir).ToolsDir
+	}
+	if runner == nil {
+		runner = runStreamedCmd
+	}
+	if depsChecker == nil {
+		depsChecker = func(c context.Context, pyPath, dir string) error {
+			return CheckDependencies(c, pyPath, dir)
+		}
 	}
 
 	emitBootstrapProgress(progressFn, "bootstrapping", 3, 0, 0, "Extracting sidecar service files...")
-	if err := sidecar.ExtractTo(cfg.SidecarDir); err != nil {
+	if err := sidecar.ExtractTo(absSidecarDir); err != nil {
 		return "", err
 	}
 
 	// Fast exit if an existing .venv already passes dependency checks.
-	if py, err := ResolvePython(cfg.SidecarDir, cfg.PythonPath); err == nil && py.FromVenv {
-		if CheckDependencies(ctx, py.Path, cfg.SidecarDir) == nil {
+	if py, err := ResolvePython(absSidecarDir, cfg.PythonPath); err == nil && py.FromVenv {
+		if depsChecker(ctx, py.Path, absSidecarDir) == nil {
 			emitBootstrapProgress(progressFn, "ready", 100, 0, 0, "Python AI sidecar environment is ready")
 			return py.Path, nil
 		}
@@ -207,25 +236,31 @@ func BootstrapSidecar(
 		return "", err
 	}
 
-	venvDir := filepath.Join(cfg.SidecarDir, ".venv")
+	// Pass absolute paths for .venv, --python, and requirements.txt without relying
+	// on cmd.Dir so relative SidecarDir inputs never get double-prefixed.
+	absVenvDir := filepath.Join(absSidecarDir, ".venv")
 	emitBootstrapProgress(progressFn, "bootstrapping", 28, 0, 0, "Provisioning managed Python 3.11 environment with uv...")
-	if err := runStreamedCmd(ctx, cfg.SidecarDir, uvPath, []string{
-		"venv", "--python", "3.11", "--allow-existing", venvDir,
+	if err := runner(ctx, "", uvPath, []string{
+		"venv", "--python", "3.11", "--allow-existing", absVenvDir,
 	}, func(line string) {
 		emitBootstrapProgress(progressFn, "bootstrapping", 32, 0, 0, line)
 	}); err != nil {
 		return "", fmt.Errorf("ai: uv venv failed: %w", err)
 	}
 
-	py, err := ResolvePython(cfg.SidecarDir, "")
+	py, err := ResolvePython(absSidecarDir, "")
 	if err != nil {
 		return "", fmt.Errorf("ai: locate python inside new venv: %w", err)
+	}
+	absPyPath, err := filepath.Abs(py.Path)
+	if err != nil {
+		absPyPath = py.Path
 	}
 
 	if DetectNvidiaGPU() {
 		emitBootstrapProgress(progressFn, "bootstrapping", 40, 0, 0, "NVIDIA GPU detected — installing CUDA-enabled PyTorch...")
-		if err := runStreamedCmd(ctx, cfg.SidecarDir, uvPath, []string{
-			"pip", "install", "--python", py.Path, "torch",
+		if err := runner(ctx, "", uvPath, []string{
+			"pip", "install", "--python", absPyPath, "torch",
 			"--index-url", "https://download.pytorch.org/whl/cu124",
 		}, func(line string) {
 			emitBootstrapProgress(progressFn, "bootstrapping", 55, 0, 0, line)
@@ -235,10 +270,10 @@ func BootstrapSidecar(
 		}
 	}
 
+	absReqPath := filepath.Join(absSidecarDir, "requirements.txt")
 	emitBootstrapProgress(progressFn, "bootstrapping", 65, 0, 0, "Installing FastAPI, OpenCLIP, and clustering packages...")
-	reqPath := filepath.Join(cfg.SidecarDir, "requirements.txt")
-	if err := runStreamedCmd(ctx, cfg.SidecarDir, uvPath, []string{
-		"pip", "install", "--python", py.Path, "-r", reqPath,
+	if err := runner(ctx, "", uvPath, []string{
+		"pip", "install", "--python", absPyPath, "-r", absReqPath,
 	}, func(line string) {
 		emitBootstrapProgress(progressFn, "bootstrapping", 82, 0, 0, line)
 	}); err != nil {
@@ -246,12 +281,12 @@ func BootstrapSidecar(
 	}
 
 	emitBootstrapProgress(progressFn, "bootstrapping", 96, 0, 0, "Verifying Python AI imports...")
-	if err := CheckDependencies(ctx, py.Path, cfg.SidecarDir); err != nil {
+	if err := depsChecker(ctx, absPyPath, absSidecarDir); err != nil {
 		return "", err
 	}
 
 	emitBootstrapProgress(progressFn, "ready", 100, 0, 0, "AI runtime installed and ready")
-	return py.Path, nil
+	return absPyPath, nil
 }
 
 func emitBootstrapProgress(
