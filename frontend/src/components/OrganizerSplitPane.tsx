@@ -11,6 +11,7 @@ import {
   HelpCircle,
   Lock,
   Maximize2,
+  Pencil,
   Plus,
   Sliders,
   Sparkles,
@@ -90,10 +91,15 @@ export function OrganizerSplitPane({
   const [discoverPreview, setDiscoverPreview] = useState<AutoDiscoverPreviewDTO | null>(null);
   const [discoverReqSnapshot, setDiscoverReqSnapshot] = useState<AutoDiscoverRequest | null>(null);
 
-  // Create/Import/Rule dialog states
+  // Create/Rename/Import/Rule dialog states
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [newFolderDesc, setNewFolderDesc] = useState("");
+  const [newFolderError, setNewFolderError] = useState("");
+  const [renameFolderTarget, setRenameFolderTarget] = useState<FolderDTO | null>(null);
+  const [renameFolderName, setRenameFolderName] = useState("");
+  const [renameFolderDesc, setRenameFolderDesc] = useState("");
+  const [renameFolderError, setRenameFolderError] = useState("");
   const [ruleFolder, setRuleFolder] = useState<FolderDTO | null>(null);
   const [ruleExt, setRuleExt] = useState(".pdf, .docx");
   const [ruleRegex, setRuleRegex] = useState("");
@@ -186,13 +192,57 @@ export function OrganizerSplitPane({
     }
   };
 
-  const handleCreateFolder = async () => {
-    if (!newFolderName.trim()) return;
-    await backend().CreateFolder(view.workspace.id, newFolderParent || "", newFolderName.trim(), newFolderDesc.trim());
-    setNewFolderParent(null);
+  const openNewFolderDialog = (parentID: string) => {
+    setNewFolderError("");
     setNewFolderName("");
     setNewFolderDesc("");
-    onRefresh();
+    setNewFolderParent(parentID);
+  };
+
+  const handleCreateFolder = async () => {
+    if (!newFolderName.trim()) {
+      setNewFolderError("Folder name cannot be empty.");
+      return;
+    }
+    setNewFolderError("");
+    try {
+      await backend().CreateFolder(view.workspace.id, newFolderParent || "", newFolderName.trim(), newFolderDesc.trim());
+      setNewFolderParent(null);
+      setNewFolderName("");
+      setNewFolderDesc("");
+      onRefresh();
+    } catch (e) {
+      setNewFolderError(String(e));
+    }
+  };
+
+  const openRenameFolderDialog = (folder: FolderDTO) => {
+    if (folder.is_system) return;
+    setRenameFolderError("");
+    setRenameFolderName(folder.name);
+    setRenameFolderDesc(folder.description || "");
+    setRenameFolderTarget(folder);
+  };
+
+  const handleRenameFolder = async () => {
+    if (!renameFolderTarget) return;
+    if (!renameFolderName.trim()) {
+      setRenameFolderError("Folder name cannot be empty.");
+      return;
+    }
+    setRenameFolderError("");
+    try {
+      await backend().RenameFolder(
+        view.workspace.id,
+        renameFolderTarget.id,
+        renameFolderName.trim(),
+        renameFolderDesc.trim(),
+      );
+      setRenameFolderTarget(null);
+      onRefresh();
+    } catch (e) {
+      setRenameFolderError(String(e));
+    }
   };
 
   const handleImportTree = async () => {
@@ -461,7 +511,7 @@ export function OrganizerSplitPane({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setNewFolderParent("")}
+                onClick={() => openNewFolderDialog("")}
                 className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
               >
                 <FolderPlus className="h-3.5 w-3.5" /> + Add Folder
@@ -537,7 +587,7 @@ export function OrganizerSplitPane({
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setNewFolderParent("")}
+                onClick={() => openNewFolderDialog("")}
                 className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
               >
                 <FolderPlus className="h-3.5 w-3.5" /> + Add Folder
@@ -693,7 +743,7 @@ export function OrganizerSplitPane({
                 <FolderInput className="h-3.5 w-3.5" /> From Output
               </button>
               <button
-                onClick={() => setNewFolderParent("")}
+                onClick={() => openNewFolderDialog("")}
                 title="Add root category folder"
                 className="flex items-center gap-1 rounded bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
               >
@@ -747,6 +797,10 @@ export function OrganizerSplitPane({
               >
                 <button
                   onClick={() => setSelectedFolderID(f.id)}
+                  onDoubleClick={() => {
+                    if (!f.is_system) openRenameFolderDialog(f);
+                  }}
+                  title={f.is_system ? f.name : `${f.rel_path || f.name} (double-click to rename)`}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 >
                   <Folder
@@ -772,7 +826,14 @@ export function OrganizerSplitPane({
 
                 <div className="flex items-center gap-1">
                   {!f.is_system && (
-                    <div className="hidden items-center gap-0.5 group-hover:flex">
+                    <div className={`items-center gap-0.5 ${active ? "flex" : "hidden group-hover:flex"}`}>
+                      <button
+                        onClick={() => openRenameFolderDialog(f)}
+                        title="Rename folder / edit AI hint"
+                        className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-amber-300"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
                       <button
                         onClick={() => setRuleFolder(f)}
                         title="Attach deterministic rules"
@@ -781,7 +842,7 @@ export function OrganizerSplitPane({
                         <Filter className="h-3 w-3" />
                       </button>
                       <button
-                        onClick={() => setNewFolderParent(f.id)}
+                        onClick={() => openNewFolderDialog(f.id)}
                         title="Add subfolder"
                         className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white"
                       >
@@ -993,25 +1054,76 @@ export function OrganizerSplitPane({
                 autoFocus
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCreateFolder();
+                }}
                 placeholder="Folder name (e.g. Travel, Receipts, Pets)"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               />
               <input
                 value={newFolderDesc}
                 onChange={(e) => setNewFolderDesc(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCreateFolder();
+                }}
                 placeholder="Optional description (e.g. beach photos, sunsets, receipts)"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               />
               <p className="text-[11px] text-slate-400">
                 Optional AI hint: adding a short description helps AI match files by folder name &amp; meaning.
               </p>
+              {newFolderError && <p className="rounded bg-rose-950/60 px-2.5 py-1.5 text-xs text-rose-300">{newFolderError}</p>}
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setNewFolderParent(null)} className="rounded-lg px-3 py-1.5 text-sm text-slate-300">
                 Cancel
               </button>
-              <button onClick={handleCreateFolder} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white">
+              <button onClick={() => void handleCreateFolder()} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white">
                 Create Folder
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rename Folder Modal */}
+      {renameFolderTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5">
+            <h3 className="mb-3 text-base font-semibold text-white">Rename Category Folder</h3>
+            <div className="space-y-3 text-sm">
+              <input
+                autoFocus
+                value={renameFolderName}
+                onChange={(e) => setRenameFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleRenameFolder();
+                }}
+                placeholder="Folder name"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              />
+              <input
+                value={renameFolderDesc}
+                onChange={(e) => setRenameFolderDesc(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleRenameFolder();
+                }}
+                placeholder="Optional AI description hint"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              />
+              <p className="text-[11px] text-slate-400">
+                Updating the folder name automatically updates preview paths and subfolder paths for assigned files.
+              </p>
+              {renameFolderError && (
+                <p className="rounded bg-rose-950/60 px-2.5 py-1.5 text-xs text-rose-300">{renameFolderError}</p>
+              )}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button onClick={() => setRenameFolderTarget(null)} className="rounded-lg px-3 py-1.5 text-sm text-slate-300">
+                Cancel
+              </button>
+              <button onClick={() => void handleRenameFolder()} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white">
+                Save Name
               </button>
             </div>
           </div>

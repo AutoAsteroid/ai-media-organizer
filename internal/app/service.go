@@ -857,15 +857,23 @@ func mediaToOrganizerDTO(
 
 // CreateFolder adds a virtual category node to the workspace tree.
 func (s *Service) CreateFolder(workspaceID, parentID, name, description string) (FolderDTO, error) {
+	cleanName := classifier.SanitizeFolderName(name)
+	if cleanName == "" {
+		return FolderDTO{}, errors.New("app: folder name cannot be empty")
+	}
 	var pid *string
 	if parentID != "" {
 		pid = &parentID
 	}
+	existing, err := s.repo.ListFolders(s.bgCtx(), workspaceID)
+	if err == nil && hasSiblingFolderName(existing, pid, "", cleanName) {
+		return FolderDTO{}, fmt.Errorf("app: a folder named %q already exists at this level", cleanName)
+	}
 	f, err := s.repo.CreateFolder(s.bgCtx(), db.Folder{
 		WorkspaceID: workspaceID,
 		ParentID:    pid,
-		Name:        name,
-		Description: description,
+		Name:        cleanName,
+		Description: strings.TrimSpace(description),
 	})
 	if err != nil {
 		return FolderDTO{}, err
@@ -880,23 +888,100 @@ func (s *Service) CreateFolder(workspaceID, parentID, name, description string) 
 	}, nil
 }
 
-// RenameFolder updates a folder's name and description (clearing stale text_vector if changed).
+// RenameFolder updates a folder's name and description, clears stale text embeddings,
+// and rewrites proposed_rel_path on assignments under the renamed folder or its descendants.
 func (s *Service) RenameFolder(workspaceID, folderID, name, description string) error {
-	f, err := s.repo.GetFolder(s.bgCtx(), folderID)
+	ctx := s.bgCtx()
+	f, err := s.repo.GetFolder(ctx, folderID)
 	if err != nil {
 		return err
 	}
-	if f.Name != name || f.Description != description {
+	if f.IsSystem {
+		return errors.New("app: cannot rename system folder")
+	}
+	cleanName := classifier.SanitizeFolderName(name)
+	if cleanName == "" {
+		return errors.New("app: folder name cannot be empty")
+	}
+	cleanDesc := strings.TrimSpace(description)
+
+	allFolders, err := s.repo.ListFolders(ctx, f.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if hasSiblingFolderName(allFolders, f.ParentID, f.ID, cleanName) {
+		return fmt.Errorf("app: a folder named %q already exists at this level", cleanName)
+	}
+	oldPaths := classifier.BuildFolderPaths(allFolders)
+	nameChanged := f.Name != cleanName
+
+	if nameChanged || f.Description != cleanDesc {
 		f.TextVector = nil
 		f.TextVectorModel = ""
 	}
-	f.Name = name
-	f.Description = description
-	if err := s.repo.UpdateFolder(s.bgCtx(), f); err != nil {
+	f.Name = cleanName
+	f.Description = cleanDesc
+	if err := s.repo.UpdateFolder(ctx, f); err != nil {
 		return err
 	}
-	s.invalidateSession(workspaceID)
+
+	if nameChanged {
+		for i := range allFolders {
+			if allFolders[i].ID == f.ID {
+				allFolders[i].Name = cleanName
+				break
+			}
+		}
+		newPaths := classifier.BuildFolderPaths(allFolders)
+		if assigns, err := s.repo.ListAssignments(ctx, db.AssignmentFilter{WorkspaceID: f.WorkspaceID}); err == nil {
+			var updates []db.Assignment
+			now := time.Now().UTC()
+			for _, a := range assigns {
+				if a.FolderID == nil {
+					continue
+				}
+				oldFP := oldPaths[*a.FolderID]
+				newFP := newPaths[*a.FolderID]
+				if oldFP == "" || newFP == "" || oldFP == newFP {
+					continue
+				}
+				if strings.HasPrefix(a.ProposedRelPath, oldFP+"/") {
+					a.ProposedRelPath = newFP + "/" + strings.TrimPrefix(a.ProposedRelPath, oldFP+"/")
+				} else if a.ProposedRelPath == oldFP || a.ProposedRelPath == "" {
+					a.ProposedRelPath = newFP
+				} else {
+					continue
+				}
+				a.UpdatedAt = now
+				updates = append(updates, a)
+			}
+			if len(updates) > 0 {
+				if err := s.repo.UpsertAssignments(ctx, updates, false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if workspaceID != "" {
+		s.invalidateSession(workspaceID)
+	}
+	s.invalidateSession(f.WorkspaceID)
 	return nil
+}
+
+func hasSiblingFolderName(folders []db.Folder, parentID *string, excludeID, candidate string) bool {
+	for _, f := range folders {
+		if f.ID == excludeID {
+			continue
+		}
+		sameParent := (f.ParentID == nil && parentID == nil) ||
+			(f.ParentID != nil && parentID != nil && *f.ParentID == *parentID)
+		if sameParent && strings.EqualFold(f.Name, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // DeleteFolder deletes a virtual category node and its children/rules.

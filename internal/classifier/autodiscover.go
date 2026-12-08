@@ -299,7 +299,7 @@ func DiscoverClusters(
 
 		baseName := fmt.Sprintf("Cluster %d", idx+1)
 		if len(suggestions) > 0 && strings.TrimSpace(suggestions[0].Label) != "" {
-			baseName = sanitizeFolderName(suggestions[0].Label)
+			baseName = SanitizeFolderName(suggestions[0].Label)
 		}
 		usedNames[strings.ToLower(baseName)]++
 		finalName := baseName
@@ -370,7 +370,7 @@ func ApplyDiscoveredClusters(
 	mergedByKey := make(map[string]*mergedGroup)
 
 	for _, d := range drafts {
-		cleanName := sanitizeFolderName(d.SuggestedName)
+		cleanName := SanitizeFolderName(d.SuggestedName)
 		if cleanName == "" || len(d.MediaIDs) == 0 {
 			continue
 		}
@@ -495,7 +495,8 @@ func ApplyDiscoveredClusters(
 	return res, nil
 }
 
-func sanitizeFolderName(name string) string {
+// SanitizeFolderName strips characters unsafe for OS folder segments cleanly.
+func SanitizeFolderName(name string) string {
 	s := strings.TrimSpace(name)
 	s = strings.NewReplacer("/", "-", `\`, "-", ":", "-", "*", "", "?", "", `"`, "", "<", "", ">", "", "|", "").Replace(s)
 	return strings.Trim(s, ". ")

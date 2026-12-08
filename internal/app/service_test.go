@@ -521,3 +521,127 @@ func TestOllamaAutoDetectionAndDiscoverProgress(t *testing.T) {
 		t.Fatalf("expected discover:progress events ending in done, got %+v", discoverEvents)
 	}
 }
+
+func TestRenameFolderUpdatesPathsAndBlocksInvalidRenames(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one.png", "two.png"} {
+		f, err := os.Create(filepath.Join(src, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		im := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		_ = png.Encode(f, im)
+		_ = f.Close()
+	}
+
+	svc := app.NewService(app.ServiceConfig{
+		Store:        store,
+		ThumbBaseDir: filepath.Join(root, "thumbs"),
+	})
+	ws, err := svc.CreateWorkspace(app.CreateWorkspaceRequest{
+		Name:            "RenameFolders",
+		SourcePaths:     []string{src},
+		DestinationPath: dst,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ScanWorkspace(ws.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	parent, err := svc.CreateFolder(ws.ID, "", "Trips", "vacation photos")
+	if err != nil {
+		t.Fatalf("CreateFolder parent: %v", err)
+	}
+	child, err := svc.CreateFolder(ws.ID, parent.ID, "Beaches", "")
+	if err != nil {
+		t.Fatalf("CreateFolder child: %v", err)
+	}
+	other, err := svc.CreateFolder(ws.ID, "", "Family", "")
+	if err != nil {
+		t.Fatalf("CreateFolder sibling: %v", err)
+	}
+
+	view, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revID string
+	for _, f := range view.Folders {
+		if f.IsSystem && f.Name == "Review" {
+			revID = f.ID
+			break
+		}
+	}
+	if len(view.Items) != 2 {
+		t.Fatalf("expected 2 scanned items, got %d", len(view.Items))
+	}
+	if _, err := svc.AssignManual(ws.ID, view.Items[0].MediaID, parent.ID, false, app.ClassifyRequest{MinConfidence: 0.2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AssignManual(ws.ID, view.Items[1].MediaID, child.ID, false, app.ClassifyRequest{MinConfidence: 0.2}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject system folder renames, empty names, and sibling duplicates.
+	if err := svc.RenameFolder(ws.ID, revID, "RenamedReview", ""); err == nil {
+		t.Fatal("expected error renaming system folder")
+	}
+	if err := svc.RenameFolder(ws.ID, parent.ID, "   ", ""); err == nil {
+		t.Fatal("expected error for empty folder name")
+	}
+	if err := svc.RenameFolder(ws.ID, parent.ID, other.Name, ""); err == nil {
+		t.Fatal("expected error renaming to duplicate sibling folder name")
+	}
+
+	// Valid rename must update parent, descendant rel_paths, assignments, and dry-run plan targets.
+	if err := svc.RenameFolder(ws.ID, parent.ID, "Travel", "trips and holidays"); err != nil {
+		t.Fatalf("RenameFolder parent: %v", err)
+	}
+
+	updatedView, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byFolderID := map[string]app.FolderDTO{}
+	for _, f := range updatedView.Folders {
+		byFolderID[f.ID] = f
+	}
+	if byFolderID[parent.ID].Name != "Travel" || byFolderID[parent.ID].Description != "trips and holidays" {
+		t.Fatalf("unexpected renamed parent folder: %+v", byFolderID[parent.ID])
+	}
+	if byFolderID[child.ID].RelPath != "Travel/Beaches" {
+		t.Fatalf("expected descendant RelPath Travel/Beaches, got %q", byFolderID[child.ID].RelPath)
+	}
+
+	gotPaths := map[string]bool{}
+	for _, it := range updatedView.Items {
+		gotPaths[it.ProposedRelPath] = true
+	}
+	if !gotPaths["Travel/one.png"] && !gotPaths["Travel/two.png"] {
+		t.Fatalf("expected item in Travel/, got %+v", gotPaths)
+	}
+	if !gotPaths["Travel/Beaches/two.png"] && !gotPaths["Travel/Beaches/one.png"] {
+		t.Fatalf("expected item in Travel/Beaches/, got %+v", gotPaths)
+	}
+
+	plan, err := svc.PlanApply(ws.ID, "copy", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ByFolder["Travel"].FileCount != 1 || plan.ByFolder["Travel/Beaches"].FileCount != 1 {
+		t.Fatalf("expected DryRunPlan to reflect renamed folders, got %+v", plan.ByFolder)
+	}
+}
