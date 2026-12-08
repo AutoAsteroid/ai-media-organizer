@@ -28,6 +28,7 @@ interface WailsServiceBinding {
   BootstrapSidecar(allowInstall: boolean): Promise<SidecarStatus>;
   GetSystemHealth(): Promise<SystemHealth>;
   EnsureModel(modelID: string, allowDownload: boolean): Promise<void>;
+  CancelModelSetup(): Promise<void>;
   GetModelDownloadStatus(): Promise<ModelDownloadProgress>;
   ListWorkspaces(): Promise<WorkspaceDTO[]>;
   CreateWorkspace(req: CreateWorkspaceRequest): Promise<WorkspaceDTO>;

@@ -30,6 +30,8 @@ export function ModelConsentModal({
       if (ev.phase === "ready") {
         setDownloading(false);
         onModelReady();
+      } else if (ev.phase === "cancelled") {
+        setDownloading(false);
       } else if (ev.phase === "error") {
         setDownloading(false);
         setError(ev.message || "Download failed");
@@ -164,9 +166,20 @@ export function ModelConsentModal({
 
         {(downloading || (progress && progress.phase !== "idle")) && (
           <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="text-slate-200">{progress?.message || "Preparing model..."}</span>
-              <span className="font-mono text-indigo-300">{Math.round(progress?.percent ?? 0)}%</span>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+              <span className="truncate text-slate-200">{progress?.message || "Preparing model..."}</span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-mono text-indigo-300">{Math.round(progress?.percent ?? 0)}%</span>
+                {downloading && (
+                  <button
+                    type="button"
+                    onClick={() => void backend().CancelModelSetup()}
+                    className="rounded border border-rose-700/60 bg-rose-950/50 px-2 py-0.5 text-[11px] font-medium text-rose-300 hover:bg-rose-900/60"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
               <div
@@ -174,10 +187,16 @@ export function ModelConsentModal({
                 style={{ width: `${Math.min(100, Math.max(4, progress?.percent ?? 0))}%` }}
               />
             </div>
-            {progress && progress.total_bytes > 0 && (
-              <p className="mt-1 text-[11px] text-slate-400">
-                {formatBytes(progress.downloaded_bytes)} / {formatBytes(progress.total_bytes)}
-              </p>
+            {progress && (progress.total_bytes > 0 || progress.downloaded_bytes > 0 || (progress.speed_mbps ?? 0) > 0) && (
+              <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                <span>
+                  {formatBytes(progress.downloaded_bytes)}
+                  {progress.total_bytes > 0 ? ` / ${formatBytes(progress.total_bytes)}` : ""}
+                </span>
+                {(progress.speed_mbps ?? 0) > 0.01 && (
+                  <span className="font-mono text-emerald-300">{progress.speed_mbps!.toFixed(1)} MB/s</span>
+                )}
+              </div>
             )}
           </div>
         )}

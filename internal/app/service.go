@@ -39,6 +39,7 @@ type Service struct {
 	embedder       ai.Embedder
 	modelManager   ai.ModelManager
 	clusterLabeler ai.ClusterLabeler
+	setupCancel    context.CancelFunc
 	sidecarErr     string
 	sessions       map[string]*classifier.Session
 	videoKeyframes map[string]map[string][]string
@@ -163,12 +164,50 @@ func (s *Service) EnsureSidecarStarted() (ai.SidecarStatus, error) {
 // BootstrapSidecar provisions the standalone uv + Python AI runtime after
 // explicit user consent (allowInstall=true) and starts the FastAPI sidecar.
 func (s *Service) BootstrapSidecar(allowInstall bool) (ai.SidecarStatus, error) {
-	if _, err := ai.BootstrapSidecar(s.bgCtx(), s.sidecarCfg, allowInstall, func(p ai.ModelDownloadProgress) {
+	ctx, done := s.beginSetupContext()
+	defer done()
+	return s.bootstrapSidecarWithCtx(ctx, allowInstall)
+}
+
+func (s *Service) bootstrapSidecarWithCtx(ctx context.Context, allowInstall bool) (ai.SidecarStatus, error) {
+	if _, err := ai.BootstrapSidecar(ctx, s.sidecarCfg, allowInstall, func(p ai.ModelDownloadProgress) {
 		s.emit("model:download", p)
 	}); err != nil {
 		return ai.SidecarStatus{}, err
 	}
 	return s.EnsureSidecarStarted()
+}
+
+// CancelModelSetup aborts any active uv sidecar bootstrap or model download.
+func (s *Service) CancelModelSetup() error {
+	s.mu.Lock()
+	cancel := s.setupCancel
+	s.setupCancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		s.emit("model:download", ai.ModelDownloadProgress{
+			Phase:   "cancelled",
+			Message: "AI setup cancelled by user",
+		})
+	}
+	return nil
+}
+
+func (s *Service) beginSetupContext() (context.Context, func()) {
+	ctx, cancel := context.WithCancel(s.bgCtx())
+	s.mu.Lock()
+	if s.setupCancel != nil {
+		s.setupCancel()
+	}
+	s.setupCancel = cancel
+	s.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		s.setupCancel = nil
+		s.mu.Unlock()
+	}
 }
 
 // GetSystemHealth returns ffmpeg availability, sidecar/GPU device status, and
@@ -210,13 +249,16 @@ func (s *Service) GetSystemHealth() SystemHealth {
 // allowDownload is true, it automatically bootstraps the uv Python runtime if
 // needed and streams live progress events on "model:download".
 func (s *Service) EnsureModel(modelID string, allowDownload bool) error {
+	ctx, done := s.beginSetupContext()
+	defer done()
+
 	s.mu.Lock()
 	mgr := s.modelManager
 	s.mu.Unlock()
 	if mgr == nil {
 		if _, err := s.EnsureSidecarStarted(); err != nil {
 			if errors.Is(err, ai.ErrSidecarDepsMissing) && allowDownload {
-				if _, bErr := s.BootstrapSidecar(true); bErr != nil {
+				if _, bErr := s.bootstrapSidecarWithCtx(ctx, true); bErr != nil {
 					return bErr
 				}
 			} else if errors.Is(err, ai.ErrSidecarDepsMissing) && !allowDownload {
@@ -233,7 +275,7 @@ func (s *Service) EnsureModel(modelID string, allowDownload bool) error {
 		return ai.ErrSidecarDepsMissing
 	}
 
-	return mgr.EnsureModel(s.bgCtx(), modelID, allowDownload, func(p ai.ModelDownloadProgress) {
+	return mgr.EnsureModel(ctx, modelID, allowDownload, func(p ai.ModelDownloadProgress) {
 		s.emit("model:download", p)
 	})
 }

@@ -7,11 +7,12 @@ export interface FFmpegStatus {
 }
 
 export interface ModelDownloadProgress {
-  phase: "idle" | "checking" | "bootstrapping" | "downloading" | "loading" | "ready" | "error";
+  phase: "idle" | "checking" | "bootstrapping" | "downloading" | "loading" | "ready" | "cancelled" | "error";
   model_id: string;
   downloaded_bytes: number;
   total_bytes: number;
   percent: number;
+  speed_mbps?: number;
   message: string;
 }
 
