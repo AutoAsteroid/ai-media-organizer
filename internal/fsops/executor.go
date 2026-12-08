@@ -151,7 +151,7 @@ func executePlannedOps(
 		res.Succeeded++
 
 		if batchType == db.BatchTypeQuarantine {
-			_ = r.UpdateMediaStatus(ctx, op.MediaID, db.MediaStatusQuarantined)
+			_ = r.RelocateMediaWithStatus(ctx, op.MediaID, op.DstPath, false, db.MediaStatusQuarantined)
 		} else if batchType == db.BatchTypeApply && fileOpType == db.OpMove {
 			// Update moved item's path and mark it as destination-existing so it
 			// leaves the pending Apply queue while staying indexed for dedup & Undo.

@@ -137,6 +137,11 @@ func DiscoverFiles(ctx context.Context, ws db.Workspace, cfg Config) ([]Discover
 
 			name := d.Name()
 			isRoot := canonicalPathKey(path) == canonicalPathKey(absRoot)
+			lowerName := strings.ToLower(name)
+			if isDestExisting && d.IsDir() && canonicalPathKey(filepath.Dir(path)) == canonicalPathKey(absRoot) &&
+				(lowerName == "duplicates" || lowerName == "review") {
+				return filepath.SkipDir
+			}
 			if !isRoot && shouldSkipEntry(name, path, d.IsDir(), cfg) {
 				if d.IsDir() {
 					return filepath.SkipDir

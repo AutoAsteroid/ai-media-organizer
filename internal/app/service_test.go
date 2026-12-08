@@ -162,6 +162,9 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if ws.MinConfidence != 0.20 || ws.MinMargin != 0.02 {
+		t.Fatalf("expected Balanced default thresholds 0.20/0.02, got %.2f/%.2f", ws.MinConfidence, ws.MinMargin)
+	}
 
 	if _, err := svc.CreateFolder(ws.ID, "", "Travel", "Vacation beaches"); err != nil {
 		t.Fatal(err)
@@ -191,6 +194,9 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	}
 	if len(view.Items) != 1 || view.Items[0].ProposedRelPath != "Travel/beach.png" {
 		t.Fatalf("expected Travel/beach.png assignment, got %+v", view.Items)
+	}
+	if view.Workspace.MinConfidence != 0.2 || view.Workspace.MinMargin != 0.05 {
+		t.Fatalf("expected persisted thresholds 0.20/0.05 after ClassifyWorkspace, got %+v", view.Workspace)
 	}
 
 	// Dry-run + Apply + Undo moves beach.png + beach.xmp and reverts both cleanly.
@@ -235,6 +241,25 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	assetHandler.ServeHTTP(recWrongWS, httptest.NewRequest(http.MethodGet, "/media/other-ws/"+modeCView.Items[0].MediaID, nil))
 	if recWrongWS.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for mismatched workspace ID, got %d", recWrongWS.Code)
+	}
+
+	// Quarantine moves beach.png into Duplicates/ and surfaces it inside the Duplicates folder in GetWorkspaceView.
+	qRes, err := svc.QuarantineDuplicates(ws.ID, []string{modeCView.Items[0].MediaID})
+	if err != nil || qRes.Succeeded != 2 {
+		t.Fatalf("QuarantineDuplicates: %+v err=%v", qRes, err)
+	}
+	dupView, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil {
+		t.Fatalf("GetWorkspaceView after quarantine: %v", err)
+	}
+	var dupFolderCount int
+	for _, fld := range dupView.Folders {
+		if fld.Name == "Duplicates" {
+			dupFolderCount = fld.ItemCount
+		}
+	}
+	if dupFolderCount != 1 || dupView.BySource["duplicate"] != 1 {
+		t.Fatalf("expected 1 item in Duplicates tree folder, got count=%d bySource=%+v", dupFolderCount, dupView.BySource)
 	}
 
 	// RenameWorkspace updates the display name cleanly and DeleteWorkspace removes it.

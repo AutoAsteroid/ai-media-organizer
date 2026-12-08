@@ -48,14 +48,24 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 		t.Fatalf("expected same child name under different parent to succeed: %v", err)
 	}
 
-	// EnsureReviewFolder is idempotent.
-	rev1, err := r.EnsureReviewFolder(ctx, ws.ID)
+	// EnsureReviewFolder is idempotent and upgrades legacy '_Review' -> 'Review'.
+	legacy, err := r.CreateFolder(ctx, db.Folder{
+		WorkspaceID: ws.ID, Name: "_Review", IsSystem: true, SortOrder: 999999,
+	})
 	if err != nil {
-		t.Fatalf("EnsureReviewFolder 1: %v", err)
+		t.Fatalf("create legacy _Review: %v", err)
+	}
+	rev1, err := r.EnsureReviewFolder(ctx, ws.ID)
+	if err != nil || rev1.ID != legacy.ID || rev1.Name != "Review" {
+		t.Fatalf("EnsureReviewFolder upgrade: %+v err=%v", rev1, err)
 	}
 	rev2, err := r.EnsureReviewFolder(ctx, ws.ID)
 	if err != nil || rev1.ID != rev2.ID || !rev1.IsSystem {
 		t.Fatalf("EnsureReviewFolder mismatch: rev1=%+v rev2=%+v err=%v", rev1, rev2, err)
+	}
+	dups, err := r.EnsureDuplicatesFolder(ctx, ws.ID)
+	if err != nil || dups.Name != "Duplicates" || !dups.IsSystem {
+		t.Fatalf("EnsureDuplicatesFolder: %+v err=%v", dups, err)
 	}
 
 	if err := r.UpdateFolderVectors(ctx, child1.ID, []float32{0.1, 0.2}, "ViT-B-32", []float32{0.3, 0.4}, 5); err != nil {

@@ -337,6 +337,7 @@ func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, err
 		return WorkspaceDTO{}, err
 	}
 	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), created.ID)
+	_, _ = s.repo.EnsureDuplicatesFolder(s.bgCtx(), created.ID)
 	return workspaceToDTO(created), nil
 }
 
@@ -594,6 +595,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		return WorkspaceViewDTO{}, err
 	}
 	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), ws.ID)
+	dupFolder, _ := s.repo.EnsureDuplicatesFolder(s.bgCtx(), ws.ID)
 
 	folders, err := s.repo.ListFolders(s.bgCtx(), ws.ID)
 	if err != nil {
@@ -609,6 +611,14 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		WorkspaceID:           ws.ID,
 		Status:                db.MediaStatusActive,
 		IsDestinationExisting: &isDest,
+	})
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+
+	quarantined, err := s.repo.ListMediaItems(s.bgCtx(), db.MediaFilter{
+		WorkspaceID: ws.ID,
+		Status:      db.MediaStatusQuarantined,
 	})
 	if err != nil {
 		return WorkspaceViewDTO{}, err
@@ -634,7 +644,7 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 
 	countByFolder := make(map[string]int)
 	bySource := make(map[string]int)
-	itemDTOs := make([]OrganizerItemDTO, 0, len(items))
+	itemDTOs := make([]OrganizerItemDTO, 0, len(items)+len(quarantined))
 	for _, it := range items {
 		a := assignByMedia[it.ID]
 		fid := ""
@@ -647,38 +657,20 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		} else {
 			bySource["unassigned"]++
 		}
-		w, h := 0, 0
-		if it.Width != nil {
-			w = *it.Width
+		itemDTOs = append(itemDTOs, mediaToOrganizerDTO(
+			ws.ID, it, fid, string(a.Source), a.ProposedRelPath,
+			a.Confidence, a.Margin, a.IsSeed, a.IsLocked, hasEmb[it.ID],
+		))
+	}
+	for _, q := range quarantined {
+		if dupFolder.ID != "" {
+			countByFolder[dupFolder.ID]++
 		}
-		if it.Height != nil {
-			h = *it.Height
-		}
-		dateStr := it.FileModifiedAt.Format(time.RFC3339)
-		if it.ExifTakenAt != nil {
-			dateStr = it.ExifTakenAt.Format(time.RFC3339)
-		}
-		itemDTOs = append(itemDTOs, OrganizerItemDTO{
-			MediaID:         it.ID,
-			Filename:        it.Filename,
-			Extension:       it.Extension,
-			SourcePath:      it.SourcePath,
-			MediaType:       string(it.MediaType),
-			SizeBytes:       it.SizeBytes,
-			Width:           w,
-			Height:          h,
-			DateISO:         dateStr,
-			ThumbURL:        ThumbURL(ws.ID, it.ThumbPath),
-			MediaURL:        MediaURL(ws.ID, it.ID),
-			FolderID:        fid,
-			Source:          string(a.Source),
-			Confidence:      a.Confidence,
-			Margin:          a.Margin,
-			IsSeed:          a.IsSeed,
-			IsLocked:        a.IsLocked,
-			ProposedRelPath: a.ProposedRelPath,
-			HasEmbedding:    hasEmb[it.ID],
-		})
+		bySource["duplicate"]++
+		itemDTOs = append(itemDTOs, mediaToOrganizerDTO(
+			ws.ID, q, dupFolder.ID, "duplicate", "Duplicates/"+q.Filename,
+			1.0, 1.0, false, true, hasEmb[q.ID],
+		))
 	}
 
 	relPaths := classifier.BuildFolderPaths(folders)
@@ -729,6 +721,47 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		BySource:   bySource,
 		TotalItems: len(itemDTOs),
 	}, nil
+}
+
+func mediaToOrganizerDTO(
+	wsID string,
+	it db.MediaItem,
+	folderID, source, proposedRelPath string,
+	conf, margin float64,
+	isSeed, isLocked, hasEmb bool,
+) OrganizerItemDTO {
+	w, h := 0, 0
+	if it.Width != nil {
+		w = *it.Width
+	}
+	if it.Height != nil {
+		h = *it.Height
+	}
+	dateStr := it.FileModifiedAt.Format(time.RFC3339)
+	if it.ExifTakenAt != nil {
+		dateStr = it.ExifTakenAt.Format(time.RFC3339)
+	}
+	return OrganizerItemDTO{
+		MediaID:         it.ID,
+		Filename:        it.Filename,
+		Extension:       it.Extension,
+		SourcePath:      it.SourcePath,
+		MediaType:       string(it.MediaType),
+		SizeBytes:       it.SizeBytes,
+		Width:           w,
+		Height:          h,
+		DateISO:         dateStr,
+		ThumbURL:        ThumbURL(wsID, it.ThumbPath),
+		MediaURL:        MediaURL(wsID, it.ID),
+		FolderID:        folderID,
+		Source:          source,
+		Confidence:      conf,
+		Margin:          margin,
+		IsSeed:          isSeed,
+		IsLocked:        isLocked,
+		ProposedRelPath: proposedRelPath,
+		HasEmbedding:    hasEmb,
+	}
 }
 
 // CreateFolder adds a virtual category node to the workspace tree.
@@ -854,7 +887,8 @@ func (s *Service) DeleteRule(workspaceID, ruleID string) error {
 }
 
 // ClassifyWorkspace runs deterministic rules + hierarchical vector classification
-// using live threshold/weight settings and returns the refreshed WorkspaceViewDTO.
+// using live threshold/weight settings, persists the adjusted thresholds, and
+// returns the refreshed WorkspaceViewDTO.
 func (s *Service) ClassifyWorkspace(workspaceID string, req ClassifyRequest) (WorkspaceViewDTO, error) {
 	sess, ws, err := s.getSession(workspaceID)
 	if err != nil {
@@ -863,19 +897,26 @@ func (s *Service) ClassifyWorkspace(workspaceID string, req ClassifyRequest) (Wo
 	opts := classifier.OptionsFromWorkspace(ws)
 	if req.WImg >= 0 {
 		opts.WImg = req.WImg
+		ws.WImg = req.WImg
 	}
 	if req.WText >= 0 {
 		opts.WText = req.WText
+		ws.WText = req.WText
 	}
 	if req.MinConfidence >= 0 {
 		opts.MinConfidence = req.MinConfidence
+		ws.MinConfidence = req.MinConfidence
 	}
 	if req.MinMargin >= 0 {
 		opts.MinMargin = req.MinMargin
+		ws.MinMargin = req.MinMargin
 	}
 	if req.MaxDepth > 0 {
 		opts.MaxDepth = req.MaxDepth
+		ws.MaxDepth = req.MaxDepth
 	}
+	_ = s.repo.UpdateWorkspace(s.bgCtx(), ws)
+	sess.SetWorkspace(ws)
 	if _, err := sess.ClassifyAll(s.bgCtx(), opts); err != nil {
 		return WorkspaceViewDTO{}, err
 	}
@@ -885,6 +926,9 @@ func (s *Service) ClassifyWorkspace(workspaceID string, req ClassifyRequest) (Wo
 // AssignManual assigns mediaID to folderID, optionally marks it as a Mode B seed,
 // updates the folder centroid, and re-scores unlocked items live.
 func (s *Service) AssignManual(workspaceID, mediaID, folderID string, markAsSeed bool, req ClassifyRequest) (WorkspaceViewDTO, error) {
+	if targetFolder, err := s.repo.GetFolder(s.bgCtx(), folderID); err == nil && targetFolder.IsSystem && targetFolder.Name == "Duplicates" {
+		return WorkspaceViewDTO{}, errors.New("app: use Duplicates Review to quarantine duplicate files")
+	}
 	sess, ws, err := s.getSession(workspaceID)
 	if err != nil {
 		return WorkspaceViewDTO{}, err

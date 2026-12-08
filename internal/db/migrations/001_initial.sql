@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
     max_depth            INTEGER NOT NULL DEFAULT 4,  -- Maximum category tree depth (0-indexed)
     w_img                REAL NOT NULL DEFAULT 0.5,   -- Weight for image centroid cosine similarity
     w_text               REAL NOT NULL DEFAULT 0.5,   -- Weight for folder text vector cosine similarity
-    min_confidence       REAL NOT NULL DEFAULT 0.25,  -- Minimum top-1 score required to accept a category match
-    min_margin           REAL NOT NULL DEFAULT 0.05,  -- Minimum gap (top1 - top2) required to avoid tie fallback
+    min_confidence       REAL NOT NULL DEFAULT 0.20,  -- Minimum top-1 score required to accept a category match
+    min_margin           REAL NOT NULL DEFAULT 0.02,  -- Minimum gap (top1 - top2) required to avoid tie fallback
     perceptual_threshold INTEGER NOT NULL DEFAULT 6,  -- Max Hamming distance for pHash/dHash clustering
     ai_model             TEXT NOT NULL DEFAULT 'ViT-B-32',
     vlm_enabled          INTEGER NOT NULL DEFAULT 0,  -- Optional Mode C VLM naming toggle
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS folders (
     description         TEXT NOT NULL DEFAULT '',
     depth               INTEGER NOT NULL DEFAULT 0,
     sort_order          INTEGER NOT NULL DEFAULT 0,
-    is_system           INTEGER NOT NULL DEFAULT 0, -- 1 for top-level '_Review' fallback bucket
+    is_system           INTEGER NOT NULL DEFAULT 0, -- 1 for top-level 'Review' and 'Duplicates' system buckets
     text_vector         BLOB,
     text_vector_model   TEXT,
     image_centroid      BLOB,

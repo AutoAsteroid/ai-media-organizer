@@ -63,7 +63,8 @@ func TestDiscoverFilesFiltersAndDestinationIndex(t *testing.T) {
 		filepath.Join(src, ".hidden", "secret.jpg"):     "hid",  // skipped hidden dir
 		filepath.Join(src, "ignored_dir", "skip.png"):   "ign",  // skipped ignore pattern
 		filepath.Join(dst, "Organized", "existing.jpg"): "keep", // destination existing
-		filepath.Join(dst, "_Duplicates", "dupe.jpg"):   "dup",  // skipped quarantine dir
+		filepath.Join(dst, "Duplicates", "dupe.jpg"):    "dup",  // skipped quarantine dir
+		filepath.Join(dst, "Review", "rev.jpg"):         "rev",  // skipped system review dir
 	}
 	for p, content := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

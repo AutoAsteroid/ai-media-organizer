@@ -311,7 +311,7 @@ func PlanApply(
 }
 
 // PlanQuarantine builds a collision-free plan to move selected non-keeper
-// duplicate media items (and their companion sidecars) into <destination>/_Duplicates/.
+// duplicate media items (and their companion sidecars) into <destination>/Duplicates/.
 func PlanQuarantine(
 	ctx context.Context,
 	r *repo.Repo,
@@ -330,7 +330,7 @@ func PlanQuarantine(
 		companionExts = DefaultCompanionExtensions
 	}
 
-	quarantineDir := filepath.Join(absDest, "_Duplicates")
+	quarantineDir := filepath.Join(absDest, "Duplicates")
 	plan := QuarantinePlan{
 		WorkspaceID:   ws.ID,
 		QuarantineDir: quarantineDir,
@@ -368,7 +368,7 @@ func PlanQuarantine(
 			MediaID:        it.ID,
 			SrcPath:        it.SourcePath,
 			DstPath:        resolvedDst,
-			RelFolder:      "_Duplicates",
+			RelFolder:      "Duplicates",
 			SizeBytes:      it.SizeBytes,
 			ExpectedXXHash: it.XXHash64,
 			CrossVolume:    isCrossVolume(it.SourcePath, resolvedDst),

@@ -181,7 +181,7 @@ func revertSingleOp(ctx context.Context, r *repo.Repo, op db.OperationLog) (db.O
 		if op.MediaID != nil && !op.IsCompanion {
 			switch op.OpType {
 			case db.OpQuarantineDup:
-				_ = r.UpdateMediaStatus(ctx, *op.MediaID, db.MediaStatusActive)
+				_ = r.RelocateMediaWithStatus(ctx, *op.MediaID, op.SrcPath, false, db.MediaStatusActive)
 			case db.OpMove:
 				_ = r.RelocateMovedMedia(ctx, *op.MediaID, op.SrcPath, false)
 			}

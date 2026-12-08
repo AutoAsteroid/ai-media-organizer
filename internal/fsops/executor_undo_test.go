@@ -233,8 +233,8 @@ func TestQuarantineUndoAndPurge(t *testing.T) {
 	if qItem.Status != db.MediaStatusQuarantined {
 		t.Fatalf("expected status=quarantined, got %s", qItem.Status)
 	}
-	if _, err := os.Stat(filepath.Join(dst, "_Duplicates", "dup.aae")); err != nil {
-		t.Fatal("expected companion dup.aae quarantined alongside dup.jpg")
+	if _, err := os.Stat(filepath.Join(dst, "Duplicates", "dup.aae")); err != nil {
+		t.Fatal("expected companion dup.aae quarantined alongside dup.jpg in Duplicates/")
 	}
 
 	// Undo restores both dup.jpg and dup.aae and sets status back to active.

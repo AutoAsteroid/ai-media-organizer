@@ -165,6 +165,12 @@ func (r *Repo) UpdateMediaStatus(ctx context.Context, id string, status db.Media
 // after a disk Move (or Undo of a Move) so moved files leave the pending Apply queue
 // while remaining tracked as destination library items.
 func (r *Repo) RelocateMovedMedia(ctx context.Context, mediaID, newPath string, isDestExisting bool) error {
+	return r.RelocateMediaWithStatus(ctx, mediaID, newPath, isDestExisting, db.MediaStatusActive)
+}
+
+// RelocateMediaWithStatus atomically updates a media item's path, destination flag,
+// and lifecycle status (e.g. moving duplicates into Duplicates/ or reverting on Undo).
+func (r *Repo) RelocateMediaWithStatus(ctx context.Context, mediaID, newPath string, isDestExisting bool, status db.MediaStatus) error {
 	now := formatTime(time.Now().UTC())
 	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
 		var wsID string
@@ -183,7 +189,7 @@ func (r *Repo) RelocateMovedMedia(ctx context.Context, mediaID, newPath string, 
 			UPDATE media_items
 			SET source_path = ?, filename = ?, is_destination_existing = ?, status = ?, updated_at = ?
 			WHERE id = ?`,
-			newPath, filepath.Base(newPath), boolToInt(isDestExisting), string(db.MediaStatusActive), now, mediaID,
+			newPath, filepath.Base(newPath), boolToInt(isDestExisting), string(status), now, mediaID,
 		)
 		if err != nil {
 			return fmt.Errorf("repo: relocate media item: %w", err)

@@ -146,17 +146,62 @@ func (r *Repo) DeleteFolder(ctx context.Context, id string) error {
 	return requireOneRow(res)
 }
 
-// EnsureReviewFolder idempotently retrieves or creates the top-level '_Review'
-// system bucket used for root-level low-confidence or tied items.
+// EnsureReviewFolder idempotently retrieves or creates the top-level 'Review'
+// system bucket used for root-level low-confidence or tied items, upgrading
+// legacy '_Review' folders in place.
 func (r *Repo) EnsureReviewFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
+	return r.ensureSystemFolder(
+		ctx,
+		workspaceID,
+		"Review",
+		"_Review",
+		"Low-confidence or unmatched media pending manual review",
+		999998,
+	)
+}
+
+// EnsureDuplicatesFolder idempotently retrieves or creates the top-level
+// 'Duplicates' system bucket used to display quarantined duplicates inside the
+// Category Tree, upgrading legacy '_Duplicates' folders in place.
+func (r *Repo) EnsureDuplicatesFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
+	return r.ensureSystemFolder(
+		ctx,
+		workspaceID,
+		"Duplicates",
+		"_Duplicates",
+		"Quarantined duplicate media moved to Duplicates/",
+		999999,
+	)
+}
+
+func (r *Repo) ensureSystemFolder(
+	ctx context.Context,
+	workspaceID, canonicalName, legacyName, description string,
+	sortOrder int,
+) (db.Folder, error) {
 	row := r.sql.QueryRowContext(ctx, `
 		SELECT id, workspace_id, parent_id, name, description, depth, sort_order, is_system,
 		       text_vector, text_vector_model, image_centroid, seed_count, centroid_updated_at,
 		       created_at, updated_at
 		FROM folders
-		WHERE workspace_id = ? AND parent_id IS NULL AND is_system = 1 AND name = '_Review'`, workspaceID)
+		WHERE workspace_id = ? AND parent_id IS NULL AND is_system = 1 AND name IN (?, ?)
+		ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END
+		LIMIT 1`, workspaceID, canonicalName, legacyName, canonicalName)
 	f, err := scanFolder(row)
 	if err == nil {
+		if f.Name != canonicalName {
+			f.Name = canonicalName
+			f.Description = description
+			f.SortOrder = sortOrder
+			if upErr := r.UpdateFolder(ctx, f); upErr == nil && legacyName != "" {
+				_, _ = r.sql.ExecContext(ctx, `
+					UPDATE assignments
+					SET proposed_rel_path = ? || substr(proposed_rel_path, ?)
+					WHERE workspace_id = ? AND folder_id = ? AND proposed_rel_path LIKE ?`,
+					canonicalName+"/", len(legacyName)+2, workspaceID, f.ID, legacyName+"/%",
+				)
+			}
+		}
 		return f, nil
 	}
 	if !errors.Is(err, db.ErrNotFound) {
@@ -164,9 +209,9 @@ func (r *Repo) EnsureReviewFolder(ctx context.Context, workspaceID string) (db.F
 	}
 	return r.CreateFolder(ctx, db.Folder{
 		WorkspaceID: workspaceID,
-		Name:        "_Review",
-		Description: "Low-confidence or unmatched media pending manual review",
-		SortOrder:   999999,
+		Name:        canonicalName,
+		Description: description,
+		SortOrder:   sortOrder,
 		IsSystem:    true,
 	})
 }

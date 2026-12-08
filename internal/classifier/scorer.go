@@ -159,6 +159,11 @@ func NewSession(ctx context.Context, r *repo.Repo, ws db.Workspace) (*Session, e
 	return s, nil
 }
 
+// SetWorkspace updates the in-memory workspace configuration (such as live slider thresholds).
+func (s *Session) SetWorkspace(ws db.Workspace) {
+	s.workspace = ws
+}
+
 // Reload refreshes folders, rules, active media items, embeddings, and assignments from SQLite.
 func (s *Session) Reload(ctx context.Context) error {
 	folders, err := s.repo.ListFolders(ctx, s.workspace.ID)
