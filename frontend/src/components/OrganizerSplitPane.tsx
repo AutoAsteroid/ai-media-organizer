@@ -35,6 +35,7 @@ import type {
 interface Props {
   view: WorkspaceViewDTO;
   aiBusy?: boolean;
+  isScanning?: boolean;
   onRunAISort: (req?: ClassifyRequest) => Promise<void>;
   onEnsureEmbeddings: () => Promise<boolean>;
   onViewChange: (next: WorkspaceViewDTO) => void;
@@ -55,6 +56,7 @@ const LEAD_MARGIN_HELP =
 export function OrganizerSplitPane({
   view,
   aiBusy = false,
+  isScanning = false,
   onRunAISort,
   onEnsureEmbeddings,
   onViewChange,
@@ -857,9 +859,15 @@ export function OrganizerSplitPane({
         <div ref={gridScrollRef} className="flex-1 overflow-y-auto p-3">
           {filteredItems.length === 0 ? (
             <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-slate-400">
-              <Sparkles className="mb-2 h-7 w-7 text-slate-600" />
-              <p className="text-sm">No media items match this filter.</p>
-              <p className="mt-1 text-xs text-slate-500">Click Scan in the top bar or adjust filters.</p>
+              <Sparkles className={`mb-2 h-7 w-7 ${isScanning ? "animate-pulse text-indigo-400" : "text-slate-600"}`} />
+              <p className="text-sm">
+                {isScanning ? "Scanning workspace folders..." : "No media items match this filter."}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {isScanning
+                  ? "File previews will appear here live as folders are indexed."
+                  : "Click Scan in the top bar or adjust filters."}
+              </p>
             </div>
           ) : (
             <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}>

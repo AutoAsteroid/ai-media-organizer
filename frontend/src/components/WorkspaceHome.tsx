@@ -17,6 +17,7 @@ interface Props {
   workspaces: WorkspaceDTO[];
   onOpenWorkspace: (ws: WorkspaceDTO) => void;
   onNewWorkspace: () => void;
+  onEditWorkspace: (ws: WorkspaceDTO) => void;
   onCheckModels: () => void;
   onRenameWorkspace: (workspaceID: string, newName: string) => Promise<void>;
   onDeleteWorkspace: (workspaceID: string) => Promise<void>;
@@ -26,6 +27,7 @@ export function WorkspaceHome({
   workspaces,
   onOpenWorkspace,
   onNewWorkspace,
+  onEditWorkspace,
   onCheckModels,
   onRenameWorkspace,
   onDeleteWorkspace,
@@ -214,9 +216,18 @@ export function WorkspaceHome({
                     <div className="flex items-start gap-2 text-slate-300">
                       <FolderInput className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
                       <div className="min-w-0 flex-1">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                          Sources ({ws.source_paths.length})
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                            Sources ({ws.source_paths.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onEditWorkspace(ws)}
+                            className="text-[10px] font-medium text-indigo-400 hover:text-indigo-300"
+                          >
+                            Edit folders
+                          </button>
+                        </div>
                         {ws.source_paths.map((p, i) => (
                           <p key={i} className="truncate font-mono text-[11px] text-slate-300" title={p}>
                             {p}
@@ -241,7 +252,6 @@ export function WorkspaceHome({
                   <div className="flex flex-wrap gap-1.5 text-[10px] font-medium uppercase">
                     <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">{ws.apply_mode}</span>
                     <span className="rounded bg-indigo-950/60 px-2 py-0.5 text-indigo-300">{ws.ai_model || "ViT-B-32"}</span>
-                    <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-400">Depth {ws.max_depth}</span>
                   </div>
                 </div>
 

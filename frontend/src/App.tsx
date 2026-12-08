@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  FolderCog,
   FolderPlus,
   HardDrive,
   History,
@@ -42,10 +43,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<"organizer" | "duplicates">("organizer");
 
   const [showNewWS, setShowNewWS] = useState(false);
+  const [editingWS, setEditingWS] = useState<WorkspaceDTO | null>(null);
   const [showModelModal, setShowModelModal] = useState(false);
   const [applyModalTab, setApplyModalTab] = useState<"apply" | "history" | null>(null);
 
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
+  const [scanningWSID, setScanningWSID] = useState("");
   const [embedProg, setEmbedProg] = useState<EmbedProgress | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
@@ -54,8 +57,10 @@ export default function App() {
   const [renamingActive, setRenamingActive] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const wsEpochRef = useRef(0);
+  const activeWSIDRef = useRef("");
   const autoScannedIDsRef = useRef<Set<string>>(new Set());
   const pendingAutoScanIDRef = useRef<string | null>(null);
+  const scanInFlightRef = useRef("");
 
   const refreshHealth = useCallback(async () => {
     if (!hasWailsBridge()) return;
@@ -83,6 +88,7 @@ export default function App() {
       backend().GetDuplicateGroups(wsID, ""),
       backend().ListBatches(wsID),
     ]);
+    if (activeWSIDRef.current !== wsID) return;
     setView(v);
     setDupGroups(g || []);
     const activeApply = (b || []).find(
@@ -100,7 +106,19 @@ export default function App() {
   }, [refreshHealth, refreshWorkspaces]);
 
   const runScanForWorkspace = useCallback(async (wsID: string) => {
+    if (scanInFlightRef.current === wsID) return;
+    scanInFlightRef.current = wsID;
+    setScanningWSID(wsID);
     setStatusMsg("");
+    let pollBusy = false;
+    const livePoll = window.setInterval(() => {
+      if (pollBusy || activeWSIDRef.current !== wsID) return;
+      pollBusy = true;
+      void refreshWorkspaceData(wsID).finally(() => {
+        pollBusy = false;
+      });
+    }, 450);
+
     try {
       const res = await backend().ScanWorkspace(wsID);
       const scannedAt = new Date().toISOString();
@@ -113,19 +131,25 @@ export default function App() {
     } catch (e) {
       setStatusMsg(`Scan error: ${String(e)}`);
     } finally {
+      window.clearInterval(livePoll);
+      if (scanInFlightRef.current === wsID) {
+        scanInFlightRef.current = "";
+      }
+      setScanningWSID((prev) => (prev === wsID ? "" : prev));
       setScanProg(null);
     }
   }, [refreshWorkspaceData]);
 
   const activeWSID = activeWS?.id || "";
+  activeWSIDRef.current = activeWSID;
   useEffect(() => {
     if (!activeWSID) return;
+    // Always load the workspace shell/tree/grid immediately instead of blocking on scan completion.
+    void refreshWorkspaceData(activeWSID);
     if (pendingAutoScanIDRef.current === activeWSID) {
       pendingAutoScanIDRef.current = null;
       void runScanForWorkspace(activeWSID);
-      return;
     }
-    void refreshWorkspaceData(activeWSID);
   }, [activeWSID, refreshWorkspaceData, runScanForWorkspace]);
 
   useEffect(() => {
@@ -221,6 +245,11 @@ export default function App() {
     setRenamingActive(false);
     setStatusMsg("");
     setActiveTab("organizer");
+    if (activeWS?.id !== ws.id) {
+      setView(null);
+      setDupGroups([]);
+      setLastSavedBatch(null);
+    }
     if (!ws.last_scanned_at && !autoScannedIDsRef.current.has(ws.id)) {
       autoScannedIDsRef.current.add(ws.id);
       pendingAutoScanIDRef.current = ws.id;
@@ -344,12 +373,25 @@ export default function App() {
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
+                <button
+                  onClick={() => {
+                    setEditingWS(activeWS);
+                    setShowNewWS(true);
+                  }}
+                  title="Edit source & destination folders"
+                  className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-700 hover:text-white"
+                >
+                  <FolderCog className="h-3.5 w-3.5" /> Folders
+                </button>
               </div>
             )
           )}
 
           <button
-            onClick={() => setShowNewWS(true)}
+            onClick={() => {
+              setEditingWS(null);
+              setShowNewWS(true);
+            }}
             className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
           >
             <FolderPlus className="h-3.5 w-3.5" /> New Workspace
@@ -400,9 +442,10 @@ export default function App() {
 
               <button
                 onClick={handleScan}
-                className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+                disabled={scanningWSID === activeWS.id}
+                className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
               >
-                <ScanSearch className="h-3.5 w-3.5" /> Scan
+                <ScanSearch className="h-3.5 w-3.5" /> {scanningWSID === activeWS.id ? "Scanning..." : "Scan"}
               </button>
               <button
                 onClick={() => setApplyModalTab("apply")}
@@ -497,7 +540,14 @@ export default function App() {
           <WorkspaceHome
             workspaces={workspaces}
             onOpenWorkspace={handleOpenWorkspace}
-            onNewWorkspace={() => setShowNewWS(true)}
+            onNewWorkspace={() => {
+              setEditingWS(null);
+              setShowNewWS(true);
+            }}
+            onEditWorkspace={(ws) => {
+              setEditingWS(ws);
+              setShowNewWS(true);
+            }}
             onCheckModels={() => setShowModelModal(true)}
             onRenameWorkspace={handleRenameWorkspace}
             onDeleteWorkspace={handleDeleteWorkspace}
@@ -514,6 +564,7 @@ export default function App() {
           <OrganizerSplitPane
             view={view}
             aiBusy={aiBusy}
+            isScanning={scanningWSID === activeWS.id}
             onRunAISort={(req) => handleEmbedAndSort(req)}
             onEnsureEmbeddings={ensureEmbeddingsReady}
             onViewChange={setView}
@@ -524,11 +575,24 @@ export default function App() {
 
       <WorkspaceSetupModal
         open={showNewWS}
-        onClose={() => setShowNewWS(false)}
+        workspace={editingWS}
+        onClose={() => {
+          setShowNewWS(false);
+          setEditingWS(null);
+        }}
         onCreated={(ws) => {
           wsEpochRef.current += 1;
           setWorkspaces((prev) => [ws, ...prev]);
           handleOpenWorkspace(ws);
+        }}
+        onUpdated={(updated, pathsChanged) => {
+          wsEpochRef.current += 1;
+          setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+          setActiveWS((prev) => (prev && prev.id === updated.id ? updated : prev));
+          setView((prev) => (prev && prev.workspace.id === updated.id ? { ...prev, workspace: updated } : prev));
+          if (pathsChanged && activeWS?.id === updated.id) {
+            void runScanForWorkspace(updated.id);
+          }
         }}
       />
 
