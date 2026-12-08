@@ -270,6 +270,19 @@ func DiscoverClusters(
 				sampleIDs = append(sampleIDs, mids[i])
 			}
 		}
+		if len(samplePaths) == 0 {
+			for _, mid := range sampleIDs {
+				if it, ok := itemByID[mid]; ok {
+					p := it.ThumbPath
+					if p == "" {
+						p = it.SourcePath
+					}
+					if p != "" {
+						samplePaths = append(samplePaths, p)
+					}
+				}
+			}
+		}
 
 		suggestions, err := clusterer.SuggestLabels(ctx, ai.LabelRequest{
 			Centroid:         centroid,

@@ -430,6 +430,27 @@ func TestOllamaAutoDetectionAndDiscoverProgress(t *testing.T) {
 		t.Fatalf("expected text-only Ollama server to report Available=false, got %+v", st)
 	}
 
+	// 4. Models detected via /api/show "vision" capability (e.g., gemma3:4b vs text-only gemma3:1b).
+	showCapClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/tags" {
+				return jsonResponse(http.StatusOK, `{"models":[{"name":"gemma3:1b"},{"name":"gemma3:4b"}]}`), nil
+			}
+			if r.URL.Path == "/api/show" {
+				bodyBytes, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(bodyBytes), "gemma3:4b") {
+					return jsonResponse(http.StatusOK, `{"capabilities":["completion","vision"]}`), nil
+				}
+				return jsonResponse(http.StatusOK, `{"capabilities":["completion"]}`), nil
+			}
+			return jsonResponse(http.StatusNotFound, ""), nil
+		}),
+	}
+	showSvc := app.NewService(app.ServiceConfig{Store: store, OllamaHTTPClient: showCapClient})
+	if st := showSvc.DetectOllamaNaming(); !st.Available || st.Model != "gemma3:4b" {
+		t.Fatalf("expected /api/show capability probe to pick gemma3:4b, got %+v", st)
+	}
+
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
 	dst := filepath.Join(root, "dst")

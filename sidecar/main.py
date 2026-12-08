@@ -8,9 +8,11 @@ cluster labeling. Auto-selects CUDA -> MPS -> CPU compute devices.
 from __future__ import annotations
 
 import base64
+import inspect
 import io
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -658,14 +660,25 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
 
         labels: np.ndarray
         if req.method == "hdbscan":
-            try:
-                import hdbscan  # type: ignore
+            if len(x) < 2:
+                labels = np.zeros(len(x), dtype=int)
+            else:
+                min_size = min(len(x), max(2, req.min_cluster_size))
+                try:
+                    from sklearn.cluster import HDBSCAN  # type: ignore
 
-                clusterer = hdbscan.HDBSCAN(min_cluster_size=max(2, req.min_cluster_size), metric="euclidean")
-                labels = clusterer.fit_predict(x)
-            except ImportError:
-                k = max(1, min(req.n_clusters, len(x)))
-                labels = KMeans(n_clusters=k, n_init="auto", random_state=42).fit_predict(x)
+                    kwargs: Dict[str, Any] = {"min_cluster_size": min_size, "metric": "euclidean"}
+                    if "copy" in inspect.signature(HDBSCAN.__init__).parameters:
+                        kwargs["copy"] = True
+                    labels = HDBSCAN(**kwargs).fit_predict(x)
+                except ImportError:
+                    try:
+                        import hdbscan  # type: ignore
+
+                        labels = hdbscan.HDBSCAN(min_cluster_size=min_size, metric="euclidean").fit_predict(x)
+                    except ImportError:
+                        k = max(1, min(req.n_clusters, len(x)))
+                        labels = KMeans(n_clusters=k, n_init="auto", random_state=42).fit_predict(x)
         else:
             k = max(1, min(req.n_clusters, len(x)))
             labels = KMeans(n_clusters=k, n_init="auto", random_state=42).fit_predict(x)
@@ -716,14 +729,49 @@ def create_app(backend_instance: Optional[ModelBackend] = None) -> FastAPI:
     return app
 
 
+def _encode_vlm_image(path: str) -> Optional[str]:
+    try:
+        from PIL import Image, ImageOps  # type: ignore
+
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            img.thumbnail((512, 512))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=85)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _clean_vlm_label(raw: str) -> str:
+    text = re.sub(r"<think>.*?</think>", "", str(raw), flags=re.DOTALL | re.IGNORECASE)
+    generic = {"photos", "images", "pictures", "folder", "category", "misc", "miscellaneous", "other", "unknown", "untitled"}
+    for line in text.splitlines():
+        cand = line.strip()
+        if not cand:
+            continue
+        cand = re.sub(r"^(folder\s*name|category|label|title)\s*[:\-]\s*", "", cand, flags=re.IGNORECASE)
+        cand = re.sub(r"^[\-\*\d\.\)\s]+", "", cand)
+        cand = cand.strip(" \t\r\n\"'`*#.:;!")
+        if not cand:
+            continue
+        if cand.lower() in generic:
+            continue
+        return cand[:40]
+    return ""
+
+
 def _query_ollama_vlm(endpoint: str, model: str, image_paths: List[str]) -> str:
     try:
         import httpx  # type: ignore
 
         encoded = []
         for p in image_paths:
-            with open(p, "rb") as f:
-                encoded.append(base64.b64encode(f.read()).decode("ascii"))
+            b64 = _encode_vlm_image(p)
+            if b64:
+                encoded.append(b64)
+        if not encoded:
+            return ""
         resp = httpx.post(
             f"{endpoint.rstrip('/')}/api/chat",
             json={
@@ -732,16 +780,22 @@ def _query_ollama_vlm(endpoint: str, model: str, image_paths: List[str]) -> str:
                 "messages": [
                     {
                         "role": "user",
-                        "content": "Give a concise 1-3 word folder category name for these photos. Reply with only the folder name.",
+                        "content": (
+                            "These photos belong together in one album. Reply with ONLY a specific 1-3 word "
+                            "folder name describing what they show (e.g. 'Beach Sunset', 'Family Dinners', "
+                            "'Golden Retriever', 'Receipts'). No quotes, no explanation, and avoid generic words "
+                            "like Photos or Misc."
+                        ),
                         "images": encoded,
                     }
                 ],
             },
-            timeout=30.0,
+            timeout=45.0,
         )
         resp.raise_for_status()
         data = resp.json()
-        return str(data.get("message", {}).get("content", "")).strip().splitlines()[0][:40]
+        raw_content = data.get("message", {}).get("content", "") or data.get("response", "")
+        return _clean_vlm_label(raw_content)
     except Exception:
         return ""
 
