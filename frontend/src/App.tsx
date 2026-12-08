@@ -461,7 +461,7 @@ export default function App() {
         health={health}
         selectedModelId={selectedModelID}
         onSelectModel={setSelectedModelID}
-        onModelReady={() => void refreshHealth()}
+        onModelReady={refreshHealth}
         onClose={() => setShowModelModal(false)}
       />
 

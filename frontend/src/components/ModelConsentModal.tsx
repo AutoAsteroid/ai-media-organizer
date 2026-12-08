@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Cpu, Download, Terminal, X } from "lucide-react";
 import { backend, formatBytes, subscribeEvent } from "../lib/bridge";
 import type { ModelDownloadProgress, ModelSpec, SystemHealth } from "../types/api";
@@ -8,7 +8,7 @@ interface Props {
   health: SystemHealth | null;
   selectedModelId: string;
   onSelectModel: (modelID: string) => void;
-  onModelReady: () => void;
+  onModelReady: () => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -23,13 +23,42 @@ export function ModelConsentModal({
   const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
+  const autoCloseTimerRef = useRef<number | null>(null);
+
+  const clearAutoClose = () => {
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!open) {
+      clearAutoClose();
+      setProgress(null);
+      setDownloading(false);
+      setError("");
+    }
+    return clearAutoClose;
+  }, [open]);
 
   useEffect(() => {
     const unsub = subscribeEvent<ModelDownloadProgress>("model:download", (ev) => {
-      setProgress(ev);
+      setProgress((prev) => {
+        if (
+          prev &&
+          prev.model_id === ev.model_id &&
+          prev.phase === "downloading" &&
+          ev.phase === "downloading" &&
+          ev.percent < prev.percent
+        ) {
+          return { ...ev, percent: prev.percent };
+        }
+        return ev;
+      });
       if (ev.phase === "ready") {
         setDownloading(false);
-        onModelReady();
+        void onModelReady();
       } else if (ev.phase === "cancelled") {
         setDownloading(false);
       } else if (ev.phase === "error") {
@@ -46,7 +75,12 @@ export function ModelConsentModal({
   const selected = catalog.find((m) => m.id === selectedModelId) ?? catalog[0];
 
   const handleLoadOrDownload = async (allowDownload: boolean) => {
-    if (!selected) return;
+    if (!selected || downloading) return;
+    if (selected.loaded && !allowDownload) {
+      onClose();
+      return;
+    }
+    clearAutoClose();
     setError("");
     setDownloading(true);
     setProgress({
@@ -54,16 +88,19 @@ export function ModelConsentModal({
       model_id: selected.id,
       downloaded_bytes: 0,
       total_bytes: selected.approx_size_mb * 1024 * 1024,
-      percent: 5,
+      percent: 2,
       message: allowDownload
-        ? `Downloading ${selected.display_name} (~${selected.approx_size_mb} MB)...`
-        : `Checking local cache for ${selected.id}...`,
+        ? `Preparing download for ${selected.display_name} (~${selected.approx_size_mb} MB)...`
+        : `Loading ${selected.display_name} from local cache...`,
     });
 
     try {
       await backend().EnsureModel(selected.id, allowDownload);
       setDownloading(false);
-      onModelReady();
+      await onModelReady();
+      autoCloseTimerRef.current = window.setTimeout(() => {
+        onClose();
+      }, 400);
     } catch (e) {
       setDownloading(false);
       setError(String(e));
@@ -71,6 +108,7 @@ export function ModelConsentModal({
   };
 
   const handleUpgradeCUDA = async () => {
+    clearAutoClose();
     setError("");
     setDownloading(true);
     setProgress({
@@ -84,7 +122,7 @@ export function ModelConsentModal({
     try {
       await backend().BootstrapSidecar(true);
       setDownloading(false);
-      onModelReady();
+      await onModelReady();
     } catch (e) {
       setDownloading(false);
       setError(String(e));
@@ -167,7 +205,14 @@ export function ModelConsentModal({
               <button
                 key={m.id}
                 type="button"
-                onClick={() => onSelectModel(m.id)}
+                onClick={() => {
+                  onSelectModel(m.id);
+                  if (!downloading) {
+                    clearAutoClose();
+                    setError("");
+                    setProgress(null);
+                  }
+                }}
                 className={`w-full rounded-lg border p-3 text-left transition ${
                   active
                     ? "border-indigo-500 bg-indigo-950/30"
@@ -258,13 +303,21 @@ export function ModelConsentModal({
                   ? `I Consent — Auto-Setup AI & Download (~${selected.approx_size_mb} MB)`
                   : `I Consent — Download & Load (~${selected.approx_size_mb} MB)`}
             </button>
+          ) : selected?.loaded && !downloading ? (
+            <button
+              onClick={onClose}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              Done (Model Ready)
+            </button>
           ) : (
             <button
               disabled={downloading || !health.sidecar_available}
               onClick={() => handleLoadOrDownload(false)}
               className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
             >
-              {selected?.loaded ? "Model Ready" : "Load from Local Cache"}
+              {downloading ? "Loading Model..." : "Load from Local Cache"}
             </button>
           )}
         </div>
