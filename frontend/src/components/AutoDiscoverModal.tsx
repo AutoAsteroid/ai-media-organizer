@@ -154,7 +154,7 @@ export function AutoDiscoverModal({ open, workspaceID, onClose, onApplied }: Pro
                   onChange={(e) => setOnlyUnassigned(e.target.checked)}
                   className="h-3.5 w-3.5 accent-indigo-500"
                 />
-                Only cluster unassigned / _Review items
+                Only cluster unassigned / Review items
               </label>
 
               <button

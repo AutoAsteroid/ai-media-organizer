@@ -88,7 +88,7 @@ export function DuplicatesTab({
     setBanner("");
     try {
       const res = await backend().QuarantineDuplicates(workspaceID, quarantineCandidates);
-      setBanner(`Moved ${res.succeeded} duplicate/companion file(s) to _Duplicates/. Undoable from History.`);
+      setBanner(`Moved ${res.succeeded} duplicate/companion file(s) to Duplicates/. Undoable from History.`);
       onRefresh();
     } catch (e) {
       setBanner(`Error: ${String(e)}`);

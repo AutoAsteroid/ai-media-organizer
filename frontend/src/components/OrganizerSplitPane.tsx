@@ -6,6 +6,7 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  HelpCircle,
   Lock,
   Maximize2,
   Plus,
@@ -33,6 +34,17 @@ interface Props {
   onRefresh: () => void;
 }
 
+const THRESHOLD_PRESETS = [
+  { id: "lenient", label: "Lenient (16% / 1%)", minConfidence: 0.16, minMargin: 0.01 },
+  { id: "balanced", label: "Balanced (20% / 2%)", minConfidence: 0.2, minMargin: 0.02 },
+  { id: "strict", label: "Strict (25% / 5%)", minConfidence: 0.25, minMargin: 0.05 },
+] as const;
+
+const MIN_MATCH_HELP =
+  "Minimum AI similarity required to place a file in a folder. Lower = sorts more files; higher = sends uncertain files to Review. (For CLIP/SigLIP, 18%–24% is typical.)";
+const LEAD_MARGIN_HELP =
+  "How far ahead the #1 folder must beat the #2 runner-up so close ties go to Review instead of guessing.";
+
 export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
   const [selectedFolderID, setSelectedFolderID] = useState<string>("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
@@ -56,12 +68,24 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
   const [dropTargetID, setDropTargetID] = useState<string | null>(null);
   const [showAutoDiscover, setShowAutoDiscover] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [showThresholdHelp, setShowThresholdHelp] = useState(false);
+  const reclassifyTimerRef = useRef<number | null>(null);
+  const reclassifySeqRef = useRef(0);
 
   useEffect(() => {
+    if (reclassifyTimerRef.current !== null) return;
     setMinConfidence(view.workspace.min_confidence);
     setMinMargin(view.workspace.min_margin);
     setWImg(view.workspace.w_img);
   }, [view.workspace.id, view.workspace.min_confidence, view.workspace.min_margin, view.workspace.w_img]);
+
+  useEffect(() => {
+    return () => {
+      if (reclassifyTimerRef.current !== null) {
+        window.clearTimeout(reclassifyTimerRef.current);
+      }
+    };
+  }, []);
 
   const classifyOpts = (conf = minConfidence, marg = minMargin, imgWeight = wImg): ClassifyRequest => ({
     w_img: imgWeight,
@@ -71,12 +95,27 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
     max_depth: view.workspace.max_depth || 4,
   });
 
-  const handleSliderReclassify = async (conf: number, marg: number, imgWeight: number) => {
+  const handleSliderReclassify = (conf: number, marg: number, imgWeight: number, immediate = false) => {
     setMinConfidence(conf);
     setMinMargin(marg);
     setWImg(imgWeight);
-    const updated = await backend().ClassifyWorkspace(view.workspace.id, classifyOpts(conf, marg, imgWeight));
-    onViewChange(updated);
+    if (reclassifyTimerRef.current !== null) {
+      window.clearTimeout(reclassifyTimerRef.current);
+      reclassifyTimerRef.current = null;
+    }
+    const seq = ++reclassifySeqRef.current;
+    const run = async () => {
+      reclassifyTimerRef.current = null;
+      const updated = await backend().ClassifyWorkspace(view.workspace.id, classifyOpts(conf, marg, imgWeight));
+      if (seq === reclassifySeqRef.current) {
+        onViewChange(updated);
+      }
+    };
+    if (immediate) {
+      void run();
+    } else {
+      reclassifyTimerRef.current = window.setTimeout(() => void run(), 150);
+    }
   };
 
   const handleCreateFolder = async () => {
@@ -279,17 +318,20 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
 
           {sortedFolders.map((f) => {
             const active = selectedFolderID === f.id;
-            const isDrop = dropTargetID === f.id;
+            const isDuplicatesBucket = f.is_system && f.name === "Duplicates";
+            const isDrop = !isDuplicatesBucket && dropTargetID === f.id;
             const folderRules = rulesByFolder.get(f.id) || [];
             return (
               <div
                 key={f.id}
                 onDragOver={(e) => {
+                  if (isDuplicatesBucket) return;
                   e.preventDefault();
                   setDropTargetID(f.id);
                 }}
                 onDragLeave={() => setDropTargetID(null)}
                 onDrop={(e) => {
+                  if (isDuplicatesBucket) return;
                   e.preventDefault();
                   setDropTargetID(null);
                   const mid = draggedMediaID || e.dataTransfer.getData("text/plain");
@@ -308,7 +350,11 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
                   onClick={() => setSelectedFolderID(f.id)}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 >
-                  <Folder className={`h-3.5 w-3.5 shrink-0 ${f.is_system ? "text-amber-400" : "text-indigo-400"}`} />
+                  <Folder
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isDuplicatesBucket ? "text-rose-400" : f.is_system ? "text-amber-400" : "text-indigo-400"
+                    }`}
+                  />
                   <span className="truncate font-medium">{f.name}</span>
                   {f.seed_count > 0 && (
                     <span title={`${f.seed_count} Mode B seed examples`} className="rounded bg-emerald-500/20 px-1 text-[10px] text-emerald-300">
@@ -360,59 +406,120 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
 
       {/* Right Pane: Controls + Virtualized Thumbnail Grid */}
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/40 px-4 py-2.5">
+        <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/40 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(["all", "rule", "ai", "manual", "review"] as const).map((src) => (
-              <button
-                key={src}
-                onClick={() => setSourceFilter(src)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium capitalize ${
-                  sourceFilter === src ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                }`}
-              >
-                {src === "review" ? "_Review" : src}{" "}
-                <span className="opacity-75">
-                  ({src === "all" ? view.total_items : view.by_source[src] || 0})
-                </span>
-              </button>
-            ))}
+            {(["all", "rule", "ai", "manual", "review", "duplicate"] as const)
+              .filter((src) => src !== "duplicate" || (view.by_source["duplicate"] || 0) > 0 || sourceFilter === "duplicate")
+              .map((src) => (
+                <button
+                  key={src}
+                  onClick={() => setSourceFilter(src)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium capitalize ${
+                    sourceFilter === src ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  }`}
+                >
+                  {src === "review" ? "Review" : src === "duplicate" ? "Duplicates" : src}{" "}
+                  <span className="opacity-75">
+                    ({src === "all" ? view.total_items : view.by_source[src] || 0})
+                  </span>
+                </button>
+              ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter filename or path..."
-              className="w-44 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+              className="w-40 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
             />
 
-            <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1">
-              <Sliders className="h-3.5 w-3.5 text-indigo-400" />
-              <span className="text-slate-400">Conf:</span>
-              <input
-                type="range"
-                min={0}
-                max={0.8}
-                step={0.02}
-                value={minConfidence}
-                onChange={(e) => void handleSliderReclassify(Number(e.target.value), minMargin, wImg)}
-                className="w-20 accent-indigo-500"
-              />
-              <span className="w-9 font-mono text-indigo-300">{Math.round(minConfidence * 100)}%</span>
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1">
+              <Sliders className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
 
-              <span className="ml-1 text-slate-400">Margin:</span>
-              <input
-                type="range"
-                min={0}
-                max={0.3}
-                step={0.01}
-                value={minMargin}
-                onChange={(e) => void handleSliderReclassify(minConfidence, Number(e.target.value), wImg)}
-                className="w-16 accent-indigo-500"
-              />
-              <span className="w-8 font-mono text-indigo-300">{Math.round(minMargin * 100)}%</span>
+              <label className="flex items-center gap-1.5" title={MIN_MATCH_HELP}>
+                <span className="cursor-help text-slate-300">Min Match:</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.8}
+                  step={0.01}
+                  value={minConfidence}
+                  onChange={(e) => handleSliderReclassify(Number(e.target.value), minMargin, wImg)}
+                  className="w-20 accent-indigo-500"
+                />
+                <span className="w-8 font-mono text-indigo-300">{Math.round(minConfidence * 100)}%</span>
+              </label>
+
+              <label className="ml-1 flex items-center gap-1.5" title={LEAD_MARGIN_HELP}>
+                <span className="cursor-help text-slate-300">Lead Margin:</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.3}
+                  step={0.01}
+                  value={minMargin}
+                  onChange={(e) => handleSliderReclassify(minConfidence, Number(e.target.value), wImg)}
+                  className="w-16 accent-indigo-500"
+                />
+                <span className="w-7 font-mono text-indigo-300">{Math.round(minMargin * 100)}%</span>
+              </label>
+
+              <div className="ml-1 flex items-center gap-1 border-l border-slate-800 pl-2">
+                {THRESHOLD_PRESETS.map((p) => {
+                  const active =
+                    Math.round(minConfidence * 100) === Math.round(p.minConfidence * 100) &&
+                    Math.round(minMargin * 100) === Math.round(p.minMargin * 100);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSliderReclassify(p.minConfidence, p.minMargin, wImg, true)}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                        active ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowThresholdHelp((v) => !v)}
+                title="Explain Min Match & Lead Margin thresholds"
+                className={`rounded p-1 transition ${
+                  showThresholdHelp ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-white"
+                }`}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
+
+          {showThresholdHelp && (
+            <div className="absolute right-4 top-full z-30 mt-1 w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-3.5 text-xs text-slate-300 shadow-2xl">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-white">AI Threshold Controls</span>
+                <button
+                  type="button"
+                  onClick={() => setShowThresholdHelp(false)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="space-y-2 leading-relaxed">
+                <p>
+                  <strong className="text-indigo-300">Min Match (Confidence):</strong> {MIN_MATCH_HELP}
+                </p>
+                <p>
+                  <strong className="text-indigo-300">Lead Margin:</strong> {LEAD_MARGIN_HELP}
+                </p>
+              </div>
+            </div>
+          )}
         </div>
 
         <div ref={gridScrollRef} className="flex-1 overflow-y-auto p-3">
@@ -596,6 +703,7 @@ const SOURCE_BADGE_COLORS: Record<string, string> = {
   ai: "bg-indigo-600 text-white",
   manual: "bg-emerald-600 text-white",
   review: "bg-amber-600 text-white",
+  duplicate: "bg-rose-600 text-white",
 };
 
 function MediaCard({
@@ -609,16 +717,18 @@ function MediaCard({
   onDragStart: () => void;
   onDragEnd: () => void;
 }) {
+  const isDuplicate = item.source === "duplicate";
   return (
     <div
-      draggable
+      draggable={!isDuplicate}
       onClick={onPreview}
       onDragStart={(e) => {
+        if (isDuplicate) return;
         e.dataTransfer.setData("text/plain", item.media_id);
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      title="Click to preview full resolution, or drag onto a category folder"
+      title={isDuplicate ? "Click to preview quarantined duplicate" : "Click to preview full resolution, or drag onto a category folder"}
       className="group flex h-[242px] cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900 transition hover:border-slate-600 active:cursor-grabbing"
     >
       <div className="relative h-36 bg-slate-950">

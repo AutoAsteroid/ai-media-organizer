@@ -187,7 +187,7 @@ export function DryRunAndHistoryModal({
                     onChange={(e) => setSkipReview(e.target.checked)}
                     className="h-3.5 w-3.5 accent-indigo-500"
                   />
-                  Leave _Review items in source
+                  Leave Review items in source
                 </label>
               </div>
 
@@ -200,8 +200,8 @@ export function DryRunAndHistoryModal({
                         AI classification has not been run yet — run Classify / Auto-Discover first
                       </p>
                       <p className="mt-0.5 text-amber-200/80">
-                        All {plan.review_count} file(s) are currently assigned to <span className="font-mono">_Review</span> (embeddings computed: {plan.embedded_count}). Close this dialog and run{" "}
-                        <strong>AI Embed &amp; Sort</strong> or <strong>Auto-Discover</strong> before applying, or confirm below if you intentionally want everything moved to <span className="font-mono">_Review</span>.
+                        All {plan.review_count} file(s) are currently assigned to <span className="font-mono">Review</span> (embeddings computed: {plan.embedded_count}). Close this dialog and run{" "}
+                        <strong>AI Embed &amp; Sort</strong> or <strong>Auto-Discover</strong> before applying, or confirm below if you intentionally want everything moved to <span className="font-mono">Review</span>.
                       </p>
                     </div>
                   </div>
@@ -212,7 +212,7 @@ export function DryRunAndHistoryModal({
                       onChange={(e) => setConfirmUnclassifiedReview(e.target.checked)}
                       className="h-3.5 w-3.5 accent-amber-500"
                     />
-                    Proceed anyway and move all {plan.review_count} unclassified file(s) into _Review
+                    Proceed anyway and move all {plan.review_count} unclassified file(s) into Review
                   </label>
                 </div>
               )}
@@ -221,7 +221,7 @@ export function DryRunAndHistoryModal({
                 <div className="flex items-start gap-2 rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                   <span>
-                    All {plan.review_count} planned file(s) are routed to <span className="font-mono">_Review</span>. Consider lowering <strong>Min Confidence</strong> or running <strong>Auto-Discover</strong> before applying.
+                    All {plan.review_count} planned file(s) are routed to <span className="font-mono">Review</span>. Consider lowering <strong>Min Match</strong> or running <strong>Auto-Discover</strong> before applying.
                   </span>
                 </div>
               )}
