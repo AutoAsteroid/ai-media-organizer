@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Cpu,
   FolderPlus,
+  HardDrive,
   History,
   Home,
   LayoutGrid,
   Pencil,
-  Play,
   ScanSearch,
   Sparkles,
   CopyCheck,
@@ -16,6 +17,8 @@ import {
 } from "lucide-react";
 import { backend, hasWailsBridge, subscribeEvent } from "./lib/bridge";
 import type {
+  ApplyBatch,
+  ClassifyRequest,
   DuplicateGroupDTO,
   EmbedProgress,
   ScanProgress,
@@ -44,7 +47,9 @@ export default function App() {
 
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
   const [embedProg, setEmbedProg] = useState<EmbedProgress | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  const [lastSavedBatch, setLastSavedBatch] = useState<ApplyBatch | null>(null);
   const [selectedModelID, setSelectedModelID] = useState("ViT-B-32");
   const [renamingActive, setRenamingActive] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -71,12 +76,20 @@ export default function App() {
 
   const refreshWorkspaceData = useCallback(async (wsID: string) => {
     if (!hasWailsBridge() || !wsID) return;
-    const [v, g] = await Promise.all([
+    const [v, g, b] = await Promise.all([
       backend().GetWorkspaceView(wsID),
       backend().GetDuplicateGroups(wsID, ""),
+      backend().ListBatches(wsID),
     ]);
     setView(v);
     setDupGroups(g || []);
+    const activeApply = (b || []).find(
+      (batch) =>
+        batch.BatchType === "apply" &&
+        (batch.Status === "applied" || batch.Status === "partial") &&
+        batch.SucceededOps > 0,
+    );
+    setLastSavedBatch(activeApply || null);
   }, []);
 
   useEffect(() => {
@@ -124,8 +137,8 @@ export default function App() {
     }
   };
 
-  const handleEmbedAndSort = async () => {
-    if (!activeWS) return;
+  const ensureEmbeddingsReady = async (): Promise<boolean> => {
+    if (!activeWS) return false;
     setStatusMsg("");
     const modelID = selectedModelID || activeWS.ai_model || "ViT-B-32";
     const h = await backend().GetSystemHealth();
@@ -135,28 +148,51 @@ export default function App() {
     // Gate uncached model downloads behind explicit user consent modal.
     if (!h.sidecar_available || (modelSpec && !modelSpec.cached && !modelSpec.loaded)) {
       setShowModelModal(true);
-      return;
+      return false;
     }
 
+    setAiBusy(true);
     try {
       const sum = await backend().EmbedWorkspace(activeWS.id, modelID, false);
-      const updatedView = await backend().ClassifyWorkspace(activeWS.id, {
-        w_img: activeWS.w_img,
-        w_text: activeWS.w_text,
-        min_confidence: activeWS.min_confidence,
-        min_margin: activeWS.min_margin,
-        max_depth: activeWS.max_depth || 4,
-      });
-      setView(updatedView);
-      setStatusMsg(`Embedded ${sum.embedded_count} item(s) (${sum.skipped_cached} cached, ${sum.skipped_docs} rule-only docs).`);
+      if (sum.embedded_count > 0) {
+        setStatusMsg(`Embedded ${sum.embedded_count} item(s) (${sum.skipped_cached} cached, ${sum.skipped_docs} rule-only docs).`);
+      }
+      return true;
     } catch (e) {
       if (String(e).toLowerCase().includes("consent")) {
         setShowModelModal(true);
       } else {
         setStatusMsg(`AI Embed error: ${String(e)}`);
       }
+      return false;
     } finally {
+      setAiBusy(false);
       setEmbedProg(null);
+    }
+  };
+
+  const handleEmbedAndSort = async (overrideReq?: ClassifyRequest) => {
+    if (!activeWS) return;
+    const ok = await ensureEmbeddingsReady();
+    if (!ok) return;
+    setAiBusy(true);
+    try {
+      const req: ClassifyRequest = overrideReq || {
+        w_img: activeWS.w_img,
+        w_text: activeWS.w_text,
+        min_confidence: activeWS.min_confidence,
+        min_margin: activeWS.min_margin,
+        max_depth: activeWS.max_depth || 4,
+      };
+      const updatedView = await backend().ClassifyWorkspace(activeWS.id, req);
+      setView(updatedView);
+      setStatusMsg(
+        `Virtual Preview updated: ${updatedView.by_source["ai"] || 0} AI-matched, ${updatedView.by_source["rule"] || 0} rule-matched, ${updatedView.by_source["review"] || 0} Review (no disk changes yet).`,
+      );
+    } catch (e) {
+      setStatusMsg(`AI Sort error: ${String(e)}`);
+    } finally {
+      setAiBusy(false);
     }
   };
 
@@ -182,6 +218,7 @@ export default function App() {
     setActiveWS(null);
     setView(null);
     setDupGroups([]);
+    setLastSavedBatch(null);
   };
 
   const handleRenameWorkspace = async (workspaceID: string, newName: string) => {
@@ -319,6 +356,31 @@ export default function App() {
 
           {activeWS && (
             <>
+              <div
+                title={
+                  lastSavedBatch
+                    ? `Batch #${lastSavedBatch.ID.slice(0, 8)} saved ${lastSavedBatch.SucceededOps} operation(s) on ${new Date(lastSavedBatch.CreatedAt).toLocaleString()}`
+                    : "All sorting previews happen safely in memory until you click Review & Move/Copy to Disk..."
+                }
+                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                  lastSavedBatch
+                    ? "border-emerald-700/60 bg-emerald-950/30 text-emerald-200"
+                    : "border-amber-700/60 bg-amber-950/30 text-amber-200"
+                }`}
+              >
+                {lastSavedBatch ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    Last saved to disk: Batch #{lastSavedBatch.ID.slice(0, 8)}
+                  </>
+                ) : (
+                  <>
+                    <HardDrive className="h-3.5 w-3.5 text-amber-400" />
+                    Virtual Preview Only — No files moved on disk yet
+                  </>
+                )}
+              </div>
+
               <button
                 onClick={handleScan}
                 className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
@@ -326,16 +388,11 @@ export default function App() {
                 <ScanSearch className="h-3.5 w-3.5" /> Scan
               </button>
               <button
-                onClick={handleEmbedAndSort}
-                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> AI Sort
-              </button>
-              <button
                 onClick={() => setApplyModalTab("apply")}
+                title="Run AI Preview only organizes inside the app. Review & Move/Copy to Disk... is the only action that moves or copies files on your hard drive."
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
               >
-                <Play className="h-3.5 w-3.5" /> Dry-Run &amp; Apply
+                <HardDrive className="h-3.5 w-3.5" /> Review &amp; Move/Copy to Disk...
               </button>
               <button
                 onClick={() => setApplyModalTab("history")}
@@ -439,6 +496,9 @@ export default function App() {
         ) : view ? (
           <OrganizerSplitPane
             view={view}
+            aiBusy={aiBusy}
+            onRunAISort={(req) => handleEmbedAndSort(req)}
+            onEnsureEmbeddings={ensureEmbeddingsReady}
             onViewChange={setView}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
           />

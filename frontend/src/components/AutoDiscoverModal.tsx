@@ -1,16 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Merge, Sparkles, Wand2, X } from "lucide-react";
 import { backend } from "../lib/bridge";
-import type { AutoDiscoverPreviewDTO, ClusterDraftDTO, WorkspaceViewDTO } from "../types/api";
+import type { AutoDiscoverPreviewDTO, AutoDiscoverRequest, ClusterDraftDTO, WorkspaceViewDTO } from "../types/api";
 
 interface Props {
   open: boolean;
   workspaceID: string;
+  initialRequest?: AutoDiscoverRequest | null;
+  initialPreview?: AutoDiscoverPreviewDTO | null;
   onClose: () => void;
   onApplied: (next: WorkspaceViewDTO) => void;
 }
 
-export function AutoDiscoverModal({ open, workspaceID, onClose, onApplied }: Props) {
+export function AutoDiscoverModal({
+  open,
+  workspaceID,
+  initialRequest,
+  initialPreview,
+  onClose,
+  onApplied,
+}: Props) {
   const [method, setMethod] = useState<"kmeans" | "hdbscan">("kmeans");
   const [nClusters, setNClusters] = useState(6);
   const [minClusterSize, setMinClusterSize] = useState(4);
@@ -24,6 +33,28 @@ export function AutoDiscoverModal({ open, workspaceID, onClose, onApplied }: Pro
   const [enabledIds, setEnabledIds] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialRequest) {
+      setMethod(initialRequest.method);
+      setNClusters(initialRequest.n_clusters);
+      setMinClusterSize(initialRequest.min_cluster_size);
+      setOnlyUnassigned(initialRequest.only_unassigned);
+      setVlmEnabled(initialRequest.vlm_enabled);
+      if (initialRequest.vlm_endpoint) setVlmEndpoint(initialRequest.vlm_endpoint);
+      if (initialRequest.vlm_model) setVlmModel(initialRequest.vlm_model);
+    }
+    if (initialPreview) {
+      setPreview(initialPreview);
+      const flags: Record<string, boolean> = {};
+      for (const c of initialPreview.clusters || []) {
+        flags[c.cluster_id] = true;
+      }
+      setEnabledIds(flags);
+      setError("");
+    }
+  }, [open, initialRequest, initialPreview]);
 
   if (!open) return null;
 
@@ -200,7 +231,7 @@ export function AutoDiscoverModal({ open, workspaceID, onClose, onApplied }: Pro
 
           {preview && preview.total_embedded === 0 && (
             <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 p-4 text-center text-amber-200">
-              No media embeddings found yet. Click <strong>AI Sort</strong> in the top toolbar first to embed your scanned images/videos.
+              No media embeddings found yet. Run <strong>AI Preview</strong> or set up your AI model first to embed your scanned images and videos.
             </div>
           )}
 

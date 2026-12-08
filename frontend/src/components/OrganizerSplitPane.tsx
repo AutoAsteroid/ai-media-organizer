@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState, useEffect } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Check,
   FileText,
   Filter,
   Folder,
   FolderInput,
   FolderPlus,
+  GraduationCap,
   HelpCircle,
   Lock,
   Maximize2,
@@ -21,6 +23,8 @@ import { backend, formatBytes } from "../lib/bridge";
 import { AutoDiscoverModal } from "./AutoDiscoverModal";
 import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
 import type {
+  AutoDiscoverPreviewDTO,
+  AutoDiscoverRequest,
   ClassifyRequest,
   FolderDTO,
   OrganizerItemDTO,
@@ -30,6 +34,9 @@ import type {
 
 interface Props {
   view: WorkspaceViewDTO;
+  aiBusy?: boolean;
+  onRunAISort: (req?: ClassifyRequest) => Promise<void>;
+  onEnsureEmbeddings: () => Promise<boolean>;
   onViewChange: (next: WorkspaceViewDTO) => void;
   onRefresh: () => void;
 }
@@ -45,15 +52,40 @@ const MIN_MATCH_HELP =
 const LEAD_MARGIN_HELP =
   "How far ahead the #1 folder must beat the #2 runner-up so close ties go to Review instead of guessing.";
 
-export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
+export function OrganizerSplitPane({
+  view,
+  aiBusy = false,
+  onRunAISort,
+  onEnsureEmbeddings,
+  onViewChange,
+  onRefresh,
+}: Props) {
+  const [activeMethod, setActiveMethod] = useState<"folders" | "examples" | "discover">("folders");
   const [selectedFolderID, setSelectedFolderID] = useState<string>("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [seedOnDrop, setSeedOnDrop] = useState(true);
 
   const [minConfidence, setMinConfidence] = useState(view.workspace.min_confidence);
   const [minMargin, setMinMargin] = useState(view.workspace.min_margin);
   const [wImg, setWImg] = useState(view.workspace.w_img);
+
+  // Method 2: Teach by Example selection state
+  const [selectedExampleIDs, setSelectedExampleIDs] = useState<string[]>([]);
+  const [exampleTargetFolderID, setExampleTargetFolderID] = useState<string>("");
+  const [exampleBusy, setExampleBusy] = useState(false);
+
+  // Method 3: Auto-Discover embedded clustering controls
+  const [clusterMethod, setClusterMethod] = useState<"kmeans" | "hdbscan">("kmeans");
+  const [nClusters, setNClusters] = useState(6);
+  const [minClusterSize, setMinClusterSize] = useState(4);
+  const [onlyUnassigned, setOnlyUnassigned] = useState(false);
+  const [vlmEnabled, setVlmEnabled] = useState(false);
+  const [vlmEndpoint, setVlmEndpoint] = useState("http://127.0.0.1:11434");
+  const [vlmModel, setVlmModel] = useState("qwen2.5vl");
+  const [discoverBusy, setDiscoverBusy] = useState(false);
+  const [discoverError, setDiscoverError] = useState("");
+  const [discoverPreview, setDiscoverPreview] = useState<AutoDiscoverPreviewDTO | null>(null);
+  const [discoverReqSnapshot, setDiscoverReqSnapshot] = useState<AutoDiscoverRequest | null>(null);
 
   // Create/Import/Rule dialog states
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
@@ -164,9 +196,43 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
     onViewChange(updated);
   };
 
+  const seedOnDrop = activeMethod === "examples";
+
   const handleAssignToFolder = async (mediaID: string, folderID: string) => {
     const updated = await backend().AssignManual(view.workspace.id, mediaID, folderID, seedOnDrop, classifyOpts());
     onViewChange(updated);
+  };
+
+  const toggleExampleSelection = (mediaID: string) => {
+    setSelectedExampleIDs((prev) =>
+      prev.includes(mediaID) ? prev.filter((id) => id !== mediaID) : [...prev, mediaID],
+    );
+  };
+
+  const handleDiscoverAndPreview = async () => {
+    setDiscoverError("");
+    const ready = await onEnsureEmbeddings();
+    if (!ready) return;
+    setDiscoverBusy(true);
+    const req: AutoDiscoverRequest = {
+      method: clusterMethod,
+      n_clusters: nClusters,
+      min_cluster_size: minClusterSize,
+      only_unassigned: onlyUnassigned,
+      vlm_enabled: vlmEnabled,
+      vlm_endpoint: vlmEndpoint,
+      vlm_model: vlmModel,
+    };
+    try {
+      const res = await backend().DiscoverCategories(view.workspace.id, req);
+      setDiscoverReqSnapshot(req);
+      setDiscoverPreview(res);
+      setShowAutoDiscover(true);
+    } catch (e) {
+      setDiscoverError(String(e));
+    } finally {
+      setDiscoverBusy(false);
+    }
   };
 
   const filteredItems = useMemo(() => {
@@ -260,48 +326,303 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
     return ordered;
   }, [view.folders]);
 
+  const nonSystemFolders = useMemo(() => sortedFolders.filter((f) => !f.is_system), [sortedFolders]);
+  const effectiveExampleTarget =
+    exampleTargetFolderID && nonSystemFolders.some((f) => f.id === exampleTargetFolderID)
+      ? exampleTargetFolderID
+      : nonSystemFolders[0]?.id || "";
+
+  const handleAssignSelectedAsExamples = async () => {
+    if (selectedExampleIDs.length === 0 || !effectiveExampleTarget) return;
+    setExampleBusy(true);
+    try {
+      let latestView: WorkspaceViewDTO | null = null;
+      for (const mid of selectedExampleIDs) {
+        latestView = await backend().AssignManual(
+          view.workspace.id,
+          mid,
+          effectiveExampleTarget,
+          true,
+          classifyOpts(),
+        );
+      }
+      setSelectedExampleIDs([]);
+      if (latestView) onViewChange(latestView);
+    } finally {
+      setExampleBusy(false);
+    }
+  };
+
   return (
-    <div className="flex h-full overflow-hidden">
-      {/* Left Pane: Hierarchical Virtual Folder Tree */}
-      <aside className="flex w-80 shrink-0 flex-col border-r border-slate-800 bg-slate-900/60">
-        <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2.5">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Category Tree</span>
-          <div className="flex items-center gap-1">
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Unified 3-Method Sorting Workflow Bar */}
+      <div className="border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-1 text-xs">
             <button
-              onClick={() => setShowAutoDiscover(true)}
-              title="Mode C: Auto-discover categories from vectors"
-              className="flex items-center gap-1 rounded bg-purple-600/80 px-2 py-1 text-[11px] font-medium text-white hover:bg-purple-500"
+              type="button"
+              onClick={() => setActiveMethod("folders")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                activeMethod === "folders"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
             >
-              <Wand2 className="h-3.5 w-3.5" /> Auto
+              <FolderPlus className="h-3.5 w-3.5" />
+              Method 1: Your Folders (AI Matches Names)
             </button>
             <button
-              onClick={handleImportTree}
-              title="Import existing destination folders"
-              className="flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+              type="button"
+              onClick={() => setActiveMethod("examples")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                activeMethod === "examples"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
             >
-              <FolderInput className="h-3.5 w-3.5" /> Import
+              <GraduationCap className="h-3.5 w-3.5" />
+              Method 2: Teach by Example (You Sort a Few, AI Finishes)
             </button>
             <button
-              onClick={() => setNewFolderParent("")}
-              title="Add root category folder"
-              className="flex items-center gap-1 rounded bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+              type="button"
+              onClick={() => setActiveMethod("discover")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                activeMethod === "discover"
+                  ? "bg-purple-600 text-white shadow-sm"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
             >
-              <FolderPlus className="h-3.5 w-3.5" /> Add
+              <Wand2 className="h-3.5 w-3.5" />
+              Method 3: Auto-Discover (AI Creates Folders)
             </button>
           </div>
+
+          <span className="text-[11px] text-slate-400">
+            Preview changes stay inside the app until you click <strong className="text-emerald-300">Review &amp; Move/Copy to Disk...</strong>
+          </span>
         </div>
 
-        <div className="border-b border-slate-800 px-3 py-2 text-xs">
-          <label className="flex items-center gap-2 text-slate-300">
-            <input
-              type="checkbox"
-              checked={seedOnDrop}
-              onChange={(e) => setSeedOnDrop(e.target.checked)}
-              className="h-3.5 w-3.5 accent-indigo-500"
-            />
-            Drag-and-drop updates Mode B seed centroid
-          </label>
-        </div>
+        {/* Active Method Step-by-Step Controls */}
+        {activeMethod === "folders" && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-xs">
+            <p className="text-slate-300">
+              Create or import your folders on the left, then click <strong className="text-white">Run AI Preview</strong> to let AI match files by folder name &amp; description.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setNewFolderParent("")}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
+              >
+                <FolderPlus className="h-3.5 w-3.5" /> + Add Folder
+              </button>
+              <button
+                type="button"
+                onClick={handleImportTree}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
+              >
+                <FolderInput className="h-3.5 w-3.5" /> Import Existing Tree
+              </button>
+              <button
+                type="button"
+                disabled={aiBusy}
+                onClick={() => void onRunAISort(classifyOpts())}
+                title="Computes embeddings if needed and previews AI sorting in memory without touching disk"
+                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {aiBusy ? "Running AI Preview..." : "Run AI Preview"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeMethod === "examples" && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-900/50 bg-emerald-950/20 px-3.5 py-2.5 text-xs">
+            <div className="space-y-1">
+              <p className="text-slate-200">
+                <strong>Step 1:</strong> Create your folders on the left.{" "}
+                <strong>Step 2:</strong> Drag 3–5 sample files into each folder (or select files below &amp; click{" "}
+                <em>Assign as Example</em>).{" "}
+                <strong>Step 3:</strong> Click <em>Sort Remaining by Examples</em>.
+              </p>
+              {selectedExampleIDs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="font-medium text-emerald-300">{selectedExampleIDs.length} selected:</span>
+                  <select
+                    value={effectiveExampleTarget}
+                    onChange={(e) => setExampleTargetFolderID(e.target.value)}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  >
+                    {nonSystemFolders.length === 0 ? (
+                      <option value="">Create a folder first</option>
+                    ) : (
+                      nonSystemFolders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.rel_path || f.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={exampleBusy || !effectiveExampleTarget}
+                    onClick={() => void handleAssignSelectedAsExamples()}
+                    className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {exampleBusy ? "Assigning..." : "Assign as Example"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExampleIDs([])}
+                    className="rounded px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setNewFolderParent("")}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
+              >
+                <FolderPlus className="h-3.5 w-3.5" /> + Add Folder
+              </button>
+              <button
+                type="button"
+                disabled={aiBusy}
+                onClick={() => void onRunAISort(classifyOpts())}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {aiBusy ? "Sorting..." : "Sort Remaining by Examples"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeMethod === "discover" && (
+          <div className="mt-2.5 space-y-2 rounded-lg border border-purple-900/50 bg-purple-950/15 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <span>Algorithm:</span>
+                  <select
+                    value={clusterMethod}
+                    onChange={(e) => setClusterMethod(e.target.value as "kmeans" | "hdbscan")}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                  >
+                    <option value="kmeans">K-Means (Fixed Count)</option>
+                    <option value="hdbscan">HDBSCAN (Auto Density)</option>
+                  </select>
+                </label>
+
+                {clusterMethod === "kmeans" ? (
+                  <label className="flex items-center gap-1.5 text-slate-300">
+                    <span>Clusters:</span>
+                    <input
+                      type="range"
+                      min={2}
+                      max={24}
+                      value={nClusters}
+                      onChange={(e) => setNClusters(Number(e.target.value))}
+                      className="w-20 accent-purple-500"
+                    />
+                    <span className="w-5 font-mono text-purple-300">{nClusters}</span>
+                  </label>
+                ) : (
+                  <label className="flex items-center gap-1.5 text-slate-300">
+                    <span>Min Cluster Size:</span>
+                    <input
+                      type="range"
+                      min={2}
+                      max={25}
+                      value={minClusterSize}
+                      onChange={(e) => setMinClusterSize(Number(e.target.value))}
+                      className="w-20 accent-purple-500"
+                    />
+                    <span className="w-5 font-mono text-purple-300">{minClusterSize}</span>
+                  </label>
+                )}
+
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={onlyUnassigned}
+                    onChange={(e) => setOnlyUnassigned(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-purple-500"
+                  />
+                  Only unassigned / Review
+                </label>
+
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={vlmEnabled}
+                    onChange={(e) => setVlmEnabled(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-purple-500"
+                  />
+                  Ollama VLM naming
+                </label>
+
+                {vlmEnabled && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={vlmEndpoint}
+                      onChange={(e) => setVlmEndpoint(e.target.value)}
+                      placeholder="http://127.0.0.1:11434"
+                      className="w-36 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                    />
+                    <input
+                      value={vlmModel}
+                      onChange={(e) => setVlmModel(e.target.value)}
+                      placeholder="qwen2.5vl"
+                      className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={discoverBusy || aiBusy}
+                onClick={() => void handleDiscoverAndPreview()}
+                className="flex shrink-0 items-center gap-1.5 rounded-lg bg-purple-600 px-3.5 py-1.5 font-semibold text-white hover:bg-purple-500 disabled:opacity-50"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                {discoverBusy ? "Discovering..." : "Discover & Preview Folders"}
+              </button>
+            </div>
+            {discoverError && <p className="text-rose-300">{discoverError}</p>}
+          </div>
+        )}
+      </div>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Pane: Hierarchical Virtual Folder Tree */}
+        <aside className="flex w-80 shrink-0 flex-col border-r border-slate-800 bg-slate-900/60">
+          <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2.5">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Category Tree</span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleImportTree}
+                title="Import existing destination folders"
+                className="flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+              >
+                <FolderInput className="h-3.5 w-3.5" /> Import
+              </button>
+              <button
+                onClick={() => setNewFolderParent("")}
+                title="Add root category folder"
+                className="flex items-center gap-1 rounded bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+              >
+                <FolderPlus className="h-3.5 w-3.5" /> Add
+              </button>
+            </div>
+          </div>
 
         <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
           <button
@@ -357,8 +678,11 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
                   />
                   <span className="truncate font-medium">{f.name}</span>
                   {f.seed_count > 0 && (
-                    <span title={`${f.seed_count} Mode B seed examples`} className="rounded bg-emerald-500/20 px-1 text-[10px] text-emerald-300">
-                      {f.seed_count}s
+                    <span
+                      title={`${f.seed_count} Teach-by-Example seed file(s)`}
+                      className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                    >
+                      {f.seed_count} {f.seed_count === 1 ? "example" : "examples"}
                     </span>
                   )}
                   {folderRules.length > 0 && (
@@ -553,6 +877,9 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
                       <MediaCard
                         key={it.media_id}
                         item={it}
+                        selectable={activeMethod === "examples"}
+                        selected={selectedExampleIDs.includes(it.media_id)}
+                        onToggleSelect={() => toggleExampleSelection(it.media_id)}
                         onPreview={() => setPreviewIndex(vRow.index * cols + colIdx)}
                         onDragStart={() => setDraggedMediaID(it.media_id)}
                         onDragEnd={() => {
@@ -568,6 +895,7 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
           )}
         </div>
       </section>
+      </div>
 
       {/* Add Folder Modal */}
       {newFolderParent !== null && (
@@ -683,6 +1011,8 @@ export function OrganizerSplitPane({ view, onViewChange, onRefresh }: Props) {
       <AutoDiscoverModal
         open={showAutoDiscover}
         workspaceID={view.workspace.id}
+        initialRequest={discoverReqSnapshot}
+        initialPreview={discoverPreview}
         onClose={() => setShowAutoDiscover(false)}
         onApplied={(next) => onViewChange(next)}
       />
@@ -708,11 +1038,17 @@ const SOURCE_BADGE_COLORS: Record<string, string> = {
 
 function MediaCard({
   item,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
   onPreview,
   onDragStart,
   onDragEnd,
 }: {
   item: OrganizerItemDTO;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   onPreview: () => void;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -729,7 +1065,9 @@ function MediaCard({
       }}
       onDragEnd={onDragEnd}
       title={isDuplicate ? "Click to preview quarantined duplicate" : "Click to preview full resolution, or drag onto a category folder"}
-      className="group flex h-[242px] cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900 transition hover:border-slate-600 active:cursor-grabbing"
+      className={`group flex h-[242px] cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900 transition active:cursor-grabbing ${
+        selected ? "border-emerald-500 ring-1 ring-emerald-500/60" : "border-slate-800 hover:border-slate-600"
+      }`}
     >
       <div className="relative h-36 bg-slate-950">
         {item.thumb_url ? (
@@ -758,11 +1096,30 @@ function MediaCard({
         <span className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/70 p-1 text-slate-300 opacity-0 transition group-hover:opacity-100">
           <Maximize2 className="h-3 w-3" />
         </span>
-        {item.is_locked && (
-          <span title="Locked manual assignment" className="absolute bottom-2 right-2 rounded bg-black/70 p-1 text-emerald-300">
-            <Lock className="h-3 w-3" />
-          </span>
-        )}
+        <div className="absolute bottom-2 right-2 flex items-center gap-1">
+          {item.is_locked && (
+            <span title="Locked manual assignment" className="rounded bg-black/70 p-1 text-emerald-300">
+              <Lock className="h-3 w-3" />
+            </span>
+          )}
+          {selectable && !isDuplicate && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect?.();
+              }}
+              title="Select as Teach-by-Example sample"
+              className={`rounded border p-1 transition ${
+                selected
+                  ? "border-emerald-400 bg-emerald-600 text-white"
+                  : "border-slate-600 bg-black/75 text-slate-300 hover:border-emerald-400 hover:text-white"
+              }`}
+            >
+              <Check className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-1 flex-col justify-between p-2.5 text-xs">

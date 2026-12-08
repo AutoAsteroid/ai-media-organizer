@@ -123,7 +123,7 @@ export function DryRunAndHistoryModal({
                 tab === "apply" ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
               }`}
             >
-              <Play className="h-3.5 w-3.5" /> Dry-Run &amp; Apply
+              <Play className="h-3.5 w-3.5" /> Review &amp; Move/Copy to Disk
             </button>
             <button
               onClick={() => setTab("history")}
