@@ -479,7 +479,7 @@ export function OrganizerSplitPane({
   const effectiveManualTarget =
     manualTargetFolderID === UNASSIGNED_TARGET
       ? manualTargetFolderID
-      : manualTargetFolderID && assignableFolders.some((f) => f.id === manualTargetFolderID)
+      : manualTargetFolderID && view.folders.some((f) => f.id === manualTargetFolderID && (!f.is_system || isReviewFolder(f) || isTriageFolder(f)))
       ? manualTargetFolderID
       : assignableFolders[0]?.id || UNASSIGNED_TARGET;
   const handleAssignSelectedManual = async () => {
@@ -585,7 +585,7 @@ export function OrganizerSplitPane({
         {activeMethod === "examples" && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-900/50 bg-emerald-950/20 px-3.5 py-2.5 text-xs">
             <p className="text-slate-200">
-              Create your folders on the left, assign 3–5 manual files into each folder by dragging them or selecting items below and clicking <strong>Assign Manually</strong>, then click <strong>Sort Remaining by Manual</strong> so AI uses all manual items to sort the rest.
+              Create your folders on the left, assign 3–5 manual files into each folder by dragging them or selecting items below and clicking <strong>Assign</strong>, then click <strong>Sort Remaining by Manual</strong> so AI uses all manual items to sort the rest.
             </p>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -735,7 +735,6 @@ export function OrganizerSplitPane({
         {filteredItems.length > 0 && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-700/60 bg-emerald-950/35 px-3.5 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-emerald-300">{selectedManualIDs.length} selected for manual assignment:</span>
               <select
                 value={effectiveManualTarget}
                 onChange={(e) => setManualTargetFolderID(e.target.value)}
@@ -756,8 +755,8 @@ export function OrganizerSplitPane({
                   <option key={f.id} value={f.id}>{f.rel_path || f.name}</option>
                 ))}
               </select>
-              <button type="button" disabled={manualBusy || !effectiveManualTarget} onClick={() => void handleAssignSelectedManual()} className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">
-                {manualBusy ? "Assigning..." : effectiveManualTarget === UNASSIGNED_TARGET ? "Set Unassigned" : "Assign Manually"}
+              <button type="button" disabled={manualBusy || selectedManualIDs.length === 0 || !effectiveManualTarget} onClick={() => void handleAssignSelectedManual()} className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">
+                {manualBusy ? "Assigning..." : `Assign (${selectedManualIDs.length})`}
               </button>
               <button
                 type="button"
