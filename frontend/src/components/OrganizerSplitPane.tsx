@@ -432,7 +432,6 @@ export function OrganizerSplitPane({
         date_iso: it.date_iso,
         badge: it.source ? (it.source === "ai" ? `ai ${Math.round(it.confidence * 100)}%` : it.source) : undefined,
         badgeColorClass: it.source ? SOURCE_BADGE_COLORS[it.source] || "bg-slate-700 text-slate-200" : undefined,
-        subtitle: `→ ${it.proposed_rel_path || "Unassigned"}`,
       })),
     [filteredItems]
   );
@@ -1274,7 +1273,7 @@ export function OrganizerSplitPane({
           onFindSimilar
             ? (previewItem) => {
                 const match = filteredItems.find((it) => it.media_id === previewItem.id);
-                if (match && match.source !== "duplicate") {
+                if (match) {
                   setPreviewIndex(null);
                   onFindSimilar(match);
                 }
@@ -1319,7 +1318,6 @@ function MediaCard({
   );
   const canFindSimilar =
     Boolean(onFindSimilar) &&
-    !isDuplicate &&
     (item.media_type === "image" || item.media_type === "gif" || item.media_type === "video");
   return (
     <div

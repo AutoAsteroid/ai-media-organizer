@@ -181,10 +181,18 @@ export function MediaPreviewModal({ open, items, index, onIndexChange, onClose, 
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex min-w-0 flex-col gap-0.5">
-          {current.subtitle && <span className="truncate font-medium text-indigo-300">{current.subtitle}</span>}
-          <span className="truncate font-mono text-[11px] text-slate-400" title={current.source_path}>
-            {current.source_path}
-          </span>
+          {current.subtitle ? (
+            <>
+              <span className="truncate font-medium text-indigo-300">{current.subtitle}</span>
+              <span className="truncate font-mono text-[11px] text-slate-400" title={current.source_path}>
+                {current.source_path}
+              </span>
+            </>
+          ) : (
+            <span className="truncate font-mono text-[11px] text-indigo-300" title={current.source_path}>
+              {current.source_path}
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-4 text-[11px] text-slate-400">
           <span>{current.width && current.height ? `${current.width} × ${current.height}` : current.media_type}</span>
