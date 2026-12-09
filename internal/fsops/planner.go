@@ -25,18 +25,18 @@ type ApplyOptions struct {
 
 // CollisionInfo highlights a filename collision resolved via auto-renaming.
 type CollisionInfo struct {
-	MediaID      string `json:"media_id"`
-	OriginalDst  string `json:"original_dst"`
-	ResolvedDst  string `json:"resolved_dst"`
-	IsCompanion  bool   `json:"is_companion"`
-	SourcePath   string `json:"source_path"`
+	MediaID     string `json:"media_id"`
+	OriginalDst string `json:"original_dst"`
+	ResolvedDst string `json:"resolved_dst"`
+	IsCompanion bool   `json:"is_companion"`
+	SourcePath  string `json:"source_path"`
 }
 
 // FolderPlanSummary aggregates planned file counts and bytes per destination folder.
 type FolderPlanSummary struct {
-	RelFolder string `json:"rel_folder"`
-	FileCount int    `json:"file_count"`
-	TotalBytes int64 `json:"total_bytes"`
+	RelFolder  string `json:"rel_folder"`
+	FileCount  int    `json:"file_count"`
+	TotalBytes int64  `json:"total_bytes"`
 }
 
 // PlannedCompanion represents a companion sidecar file scheduled alongside its parent media item.
@@ -84,6 +84,8 @@ type DryRunPlan struct {
 	AlreadySyncedCount    int                          `json:"already_synced_count"`
 	CrossVolumeCount      int                          `json:"cross_volume_count"`
 	ReviewCount           int                          `json:"review_count"`
+	SkippedCount          int                          `json:"skipped_count"`
+	QuarantineCount       int                          `json:"quarantine_count"`
 	EmbeddedCount         int                          `json:"embedded_count"`
 	AllReviewUnclassified bool                         `json:"all_review_unclassified"`
 	ByFolder              map[string]FolderPlanSummary `json:"by_folder"`
@@ -178,7 +180,27 @@ func PlanApply(
 	for _, a := range assigns {
 		assignByMedia[a.MediaID] = a
 	}
-
+	duplicateGroups, err := r.ListDuplicateGroups(ctx, ws.ID, "", false)
+	if err != nil {
+		return DryRunPlan{}, fmt.Errorf("fsops: list duplicate triage: %w", err)
+	}
+	quarantineOnApply := make(map[string]bool)
+	selfDuplicates := make(map[string]bool)
+	for _, it := range items {
+		if it.DuplicateOfMediaID != nil && *it.DuplicateOfMediaID == it.ID {
+			selfDuplicates[it.ID] = true
+		}
+	}
+	for _, g := range duplicateGroups {
+		if len(g.Members) < 2 {
+			continue
+		}
+		for _, m := range g.Members {
+			if m.Decision == db.DecisionQuarantine && !selfDuplicates[m.MediaID] {
+				quarantineOnApply[m.MediaID] = true
+			}
+		}
+	}
 	// Sort deterministically so collision numbering is repeatable across runs.
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].SourcePath < items[j].SourcePath
@@ -194,15 +216,25 @@ func PlanApply(
 	reserved := make(map[string]struct{})
 
 	for _, it := range items {
+		if it.SkipOnApply && !selfDuplicates[it.ID] {
+			plan.SkippedCount++
+			continue
+		}
 		a, ok := assignByMedia[it.ID]
+		if quarantineOnApply[it.ID] {
+			ok = true
+		}
 		if !ok {
 			continue
 		}
-		if opts.SkipReview && a.Source == db.SourceReview {
+		if opts.SkipReview && a.Source == db.SourceReview && !quarantineOnApply[it.ID] {
 			continue
 		}
 
 		relPath := strings.TrimSpace(a.ProposedRelPath)
+		if quarantineOnApply[it.ID] {
+			relPath = "Duplicates/" + it.Filename
+		}
 		if relPath == "" && a.FolderID != nil {
 			if fp, ok := folderPaths[*a.FolderID]; ok {
 				relPath = path.Join(fp, it.Filename)
@@ -323,9 +355,12 @@ func PlanApply(
 		}
 
 		plan.Operations = append(plan.Operations, op)
+		if quarantineOnApply[it.ID] {
+			plan.QuarantineCount++
+		}
 		plan.TotalFiles++
 		plan.TotalBytes += it.SizeBytes
-		if a.Source == db.SourceReview {
+		if a.Source == db.SourceReview && !quarantineOnApply[it.ID] {
 			plan.ReviewCount++
 		}
 

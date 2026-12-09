@@ -28,9 +28,9 @@ type DirPickerFn func(ctx context.Context, title string) (string, error)
 
 // Service exposes all desktop application capabilities for Wails IPC and tests.
 type Service struct {
-	ctx          context.Context
-	store        *db.Store
-	repo         *repo.Repo
+	ctx            context.Context
+	store          *db.Store
+	repo           *repo.Repo
 	thumbBaseDir   string
 	sidecarCfg     ai.SidecarConfig
 	sidecarMgr     *ai.SidecarManager
@@ -52,16 +52,16 @@ type Service struct {
 
 // ServiceConfig configures Service dependencies.
 type ServiceConfig struct {
-	Store          *db.Store
-	ThumbBaseDir   string
+	Store            *db.Store
+	ThumbBaseDir     string
 	SidecarCfg       ai.SidecarConfig
 	OllamaEndpoint   string
 	OllamaHTTPClient *http.Client
 	Emitter          EventEmitter
-	DirPicker      DirPickerFn
-	Embedder       ai.Embedder       // Optional override for testing
-	ModelManager   ai.ModelManager   // Optional override for testing
-	ClusterLabeler ai.ClusterLabeler // Optional override for testing
+	DirPicker        DirPickerFn
+	Embedder         ai.Embedder       // Optional override for testing
+	ModelManager     ai.ModelManager   // Optional override for testing
+	ClusterLabeler   ai.ClusterLabeler // Optional override for testing
 }
 
 // NewService constructs a Service backed by cfg.Store.
@@ -577,21 +577,33 @@ func (s *Service) GetDuplicateGroups(workspaceID, groupType string) ([]Duplicate
 			if it.ExifTakenAt != nil {
 				dateStr = it.ExifTakenAt.Format(time.RFC3339)
 			}
+			decision := m.Decision
+			if derefString(it.DuplicateOfMediaID) == it.ID {
+				decision = db.DecisionKeep
+			}
 			dto.Members = append(dto.Members, DuplicateMemberDTO{
-				MediaID:               it.ID,
-				Filename:              it.Filename,
-				SourcePath:            it.SourcePath,
-				MediaType:             string(it.MediaType),
-				IsDestinationExisting: it.IsDestinationExisting,
-				SizeBytes:             it.SizeBytes,
-				Width:                 w,
-				Height:                h,
-				DateISO:               dateStr,
-				ThumbURL:              ThumbURL(workspaceID, it.ThumbPath),
-				MediaURL:              MediaURL(workspaceID, it.ID),
-				DistanceToKeeper:      m.DistanceToKeeper,
-				Decision:              string(m.Decision),
+				MediaID:                it.ID,
+				Filename:               it.Filename,
+				SourcePath:             it.SourcePath,
+				MediaType:              string(it.MediaType),
+				IsDestinationExisting:  it.IsDestinationExisting,
+				SizeBytes:              it.SizeBytes,
+				Width:                  w,
+				Height:                 h,
+				DateISO:                dateStr,
+				ThumbURL:               ThumbURL(workspaceID, it.ThumbPath),
+				MediaURL:               MediaURL(workspaceID, it.ID),
+				DistanceToKeeper:       m.DistanceToKeeper,
+				Decision:               string(decision),
+				DuplicateOfMediaID:     derefString(it.DuplicateOfMediaID),
+				DuplicateOfFilename:    it.DuplicateOfFilename,
+				DuplicateSimilarityPct: it.DuplicateSimilarityPct,
 			})
+		}
+		// A valid duplicate cluster always has at least two existing, distinct
+		// media items. Stale rows can remain after an item is removed.
+		if len(dto.Members) < 2 {
+			continue
 		}
 		out = append(out, dto)
 	}
@@ -622,7 +634,15 @@ func (s *Service) RecomputePerceptualDuplicates(workspaceID string, similarityPe
 
 // SetDuplicateMemberDecision updates keep/quarantine decision for a duplicate member.
 func (s *Service) SetDuplicateMemberDecision(groupID, mediaID, decision string) error {
-	return s.repo.SetDuplicateMemberDecision(s.bgCtx(), groupID, mediaID, db.DuplicateDecision(decision))
+	ctx := s.bgCtx()
+	dec := db.DuplicateDecision(decision)
+	if dec != db.DecisionKeep && dec != db.DecisionSkipOnApply && dec != db.DecisionQuarantine && dec != db.DecisionUndecided {
+		return fmt.Errorf("app: invalid duplicate decision %q", decision)
+	}
+	if err := s.repo.SetDuplicateMemberDecision(ctx, groupID, mediaID, dec); err != nil {
+		return err
+	}
+	return s.repo.SetMediaSkipOnApply(ctx, mediaID, dec == db.DecisionSkipOnApply)
 }
 
 // QuarantineDuplicates moves selected duplicate media items (and companion sidecars)
@@ -713,6 +733,27 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 	for _, a := range assigns {
 		assignByMedia[a.MediaID] = a
 	}
+	duplicateDecisionByMedia := make(map[string]db.DuplicateDecision)
+	selfDuplicateByMedia := make(map[string]bool)
+	for _, it := range items {
+		if it.DuplicateOfMediaID != nil && *it.DuplicateOfMediaID == it.ID {
+			selfDuplicateByMedia[it.ID] = true
+		}
+	}
+	duplicateGroups, err := s.repo.ListDuplicateGroups(s.bgCtx(), ws.ID, "", false)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	for _, group := range duplicateGroups {
+		for _, member := range group.Members {
+			if selfDuplicateByMedia[member.MediaID] {
+				continue
+			}
+			if member.Decision == db.DecisionSkipOnApply || member.Decision == db.DecisionQuarantine {
+				duplicateDecisionByMedia[member.MediaID] = member.Decision
+			}
+		}
+	}
 
 	embs, err := s.repo.ListWorkspaceEmbeddings(s.bgCtx(), ws.ID)
 	if err != nil {
@@ -736,8 +777,24 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 			a.IsSeed = false
 			staleUnlocked = append(staleUnlocked, a)
 		}
+		isSelfDuplicate := selfDuplicateByMedia[it.ID]
+		duplicateDecision := duplicateDecisionByMedia[it.ID]
+		if isSelfDuplicate {
+			duplicateDecision = db.DecisionKeep
+		} else if it.SkipOnApply {
+			duplicateDecision = db.DecisionSkipOnApply
+		}
+		virtualDuplicate := !isSelfDuplicate && (it.SkipOnApply || duplicateDecision == db.DecisionQuarantine)
 		fid := ""
-		if a.FolderID != nil {
+		source := string(a.Source)
+		proposedRelPath := a.ProposedRelPath
+		if virtualDuplicate {
+			fid = dupFolder.ID
+			source = "duplicate"
+			proposedRelPath = "Duplicates/" + it.Filename
+			countByFolder[fid]++
+			bySource["duplicate"]++
+		} else if a.FolderID != nil {
 			fid = *a.FolderID
 			countByFolder[fid]++
 			if a.IsSeed {
@@ -747,16 +804,21 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 				manualCountByFolder[fid]++
 			}
 		}
-		if a.Source != "" {
-			bySource[string(a.Source)]++
-		} else {
-			bySource["unassigned"]++
+		if !virtualDuplicate {
+			if a.Source != "" {
+				bySource[string(a.Source)]++
+			} else {
+				bySource["unassigned"]++
+			}
 		}
-		isManualLock := a.IsLocked && a.Source == db.SourceManual
-		itemDTOs = append(itemDTOs, mediaToOrganizerDTO(
-			ws.ID, it, fid, string(a.Source), a.ProposedRelPath,
+		isManualLock := !virtualDuplicate && a.IsLocked && a.Source == db.SourceManual
+		itemDTO := mediaToOrganizerDTO(
+			ws.ID, it, fid, source, proposedRelPath,
 			a.Confidence, a.Margin, a.IsSeed, isManualLock, hasEmb[it.ID],
-		))
+		)
+		itemDTO.SkipOnApply = it.SkipOnApply && !isSelfDuplicate
+		itemDTO.DuplicateDecision = string(duplicateDecision)
+		itemDTOs = append(itemDTOs, itemDTO)
 	}
 	if len(staleUnlocked) > 0 {
 		_ = s.repo.UpsertAssignments(s.bgCtx(), staleUnlocked, false)
@@ -766,10 +828,12 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 			countByFolder[dupFolder.ID]++
 		}
 		bySource["duplicate"]++
-		itemDTOs = append(itemDTOs, mediaToOrganizerDTO(
+		itemDTO := mediaToOrganizerDTO(
 			ws.ID, q, dupFolder.ID, "duplicate", "Duplicates/"+q.Filename,
 			1.0, 1.0, false, false, hasEmb[q.ID],
-		))
+		)
+		itemDTO.DuplicateDecision = string(db.DecisionQuarantine)
+		itemDTOs = append(itemDTOs, itemDTO)
 	}
 
 	relPaths := classifier.BuildFolderPaths(folders)
@@ -856,26 +920,36 @@ func mediaToOrganizerDTO(
 ) OrganizerItemDTO {
 	w, h, dateStr := mediaDimensionsAndDate(it)
 	return OrganizerItemDTO{
-		MediaID:         it.ID,
-		Filename:        it.Filename,
-		Extension:       it.Extension,
-		SourcePath:      it.SourcePath,
-		MediaType:       string(it.MediaType),
-		SizeBytes:       it.SizeBytes,
-		Width:           w,
-		Height:          h,
-		DateISO:         dateStr,
-		ThumbURL:        ThumbURL(wsID, it.ThumbPath),
-		MediaURL:        MediaURL(wsID, it.ID),
-		FolderID:        folderID,
-		Source:          source,
-		Confidence:      conf,
-		Margin:          margin,
-		IsSeed:          isSeed,
-		IsLocked:        isLocked,
-		ProposedRelPath: proposedRelPath,
-		HasEmbedding:    hasEmb,
+		MediaID:                it.ID,
+		Filename:               it.Filename,
+		Extension:              it.Extension,
+		SourcePath:             it.SourcePath,
+		MediaType:              string(it.MediaType),
+		SizeBytes:              it.SizeBytes,
+		Width:                  w,
+		Height:                 h,
+		DateISO:                dateStr,
+		ThumbURL:               ThumbURL(wsID, it.ThumbPath),
+		MediaURL:               MediaURL(wsID, it.ID),
+		FolderID:               folderID,
+		Source:                 source,
+		Confidence:             conf,
+		Margin:                 margin,
+		IsSeed:                 isSeed,
+		IsLocked:               isLocked,
+		ProposedRelPath:        proposedRelPath,
+		HasEmbedding:           hasEmb,
+		DuplicateOfFilename:    it.DuplicateOfFilename,
+		DuplicateOfMediaID:     derefString(it.DuplicateOfMediaID),
+		DuplicateSimilarityPct: it.DuplicateSimilarityPct,
 	}
+}
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func searchMatchesToDTOs(wsID string, matches []classifier.SearchMatch) []SemanticSearchResultDTO {

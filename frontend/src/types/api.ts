@@ -123,7 +123,10 @@ export interface DuplicateMemberDTO {
   thumb_url: string;
   media_url: string;
   distance_to_keeper: number;
-  decision: "keep" | "quarantine" | "undecided";
+  decision: "keep" | "skip_on_apply" | "quarantine" | "undecided";
+  duplicate_of_media_id: string;
+  duplicate_of_filename: string;
+  duplicate_similarity_pct: number;
 }
 
 export interface DuplicateGroupDTO {
@@ -197,6 +200,11 @@ export interface OrganizerItemDTO {
   is_locked: boolean;
   proposed_rel_path: string;
   has_embedding: boolean;
+  duplicate_of_media_id: string;
+  duplicate_of_filename: string;
+  duplicate_similarity_pct: number;
+  skip_on_apply: boolean;
+  duplicate_decision: "keep" | "skip_on_apply" | "quarantine" | "undecided" | "";
 }
 
 export interface ClassifyRequest {
@@ -249,6 +257,8 @@ export interface DryRunPlan {
   already_synced_count: number;
   cross_volume_count: number;
   review_count: number;
+  skipped_count: number;
+  quarantine_count: number;
   embedded_count: number;
   all_review_unclassified: boolean;
   by_folder: Record<string, { rel_folder: string; file_count: number; total_bytes: number }>;

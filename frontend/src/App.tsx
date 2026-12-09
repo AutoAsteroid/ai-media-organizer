@@ -67,6 +67,7 @@ export default function App() {
   const [renamingActive, setRenamingActive] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const wsEpochRef = useRef(0);
+  const dupGroupsRefreshEpochRef = useRef(0);
   const activeWSIDRef = useRef("");
   const autoScannedIDsRef = useRef<Set<string>>(new Set());
   const pendingAutoScanIDRef = useRef<string | null>(null);
@@ -93,6 +94,7 @@ export default function App() {
 
   const refreshWorkspaceData = useCallback(async (wsID: string) => {
     if (!hasWailsBridge() || !wsID) return;
+    const groupsEpoch = ++dupGroupsRefreshEpochRef.current;
     const [v, g, b] = await Promise.all([
       backend().GetWorkspaceView(wsID),
       backend().GetDuplicateGroups(wsID, ""),
@@ -100,7 +102,7 @@ export default function App() {
     ]);
     if (activeWSIDRef.current !== wsID) return;
     setView(v);
-    setDupGroups(g || []);
+    if (groupsEpoch === dupGroupsRefreshEpochRef.current) setDupGroups(g || []);
     const activeApply = (b || []).find(
       (batch) =>
         batch.BatchType === "apply" &&
@@ -108,6 +110,14 @@ export default function App() {
         batch.SucceededOps > 0,
     );
     setLastSavedBatch(activeApply || null);
+  }, []);
+
+  const refreshDuplicateGroups = useCallback(async (wsID: string) => {
+    if (!hasWailsBridge() || !wsID) return;
+    const groupsEpoch = ++dupGroupsRefreshEpochRef.current;
+    const groups = await backend().GetDuplicateGroups(wsID, "");
+    if (activeWSIDRef.current !== wsID || groupsEpoch !== dupGroupsRefreshEpochRef.current) return;
+    setDupGroups(groups || []);
   }, []);
 
   useEffect(() => {
@@ -576,7 +586,7 @@ export default function App() {
               activeTab === "duplicates" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <CopyCheck className="h-3.5 w-3.5" /> Duplicates Review ({dupGroups.length})
+            <CopyCheck className="h-3.5 w-3.5" /> Duplicates Review ({new Set(dupGroups.flatMap(g => g.members.filter(m => m.decision !== "keep" && m.decision !== "skip_on_apply" && m.decision !== "quarantine").map(m => m.media_id))).size})
           </button>
           <button
             onClick={() => setActiveTab("search")}
@@ -620,7 +630,8 @@ export default function App() {
             workspaceID={activeWS.id}
             groups={dupGroups}
             similarityPercent={activeWS.similarity_percent || 90}
-            onRefresh={() => void refreshWorkspaceData(activeWS.id)}
+            onRefresh={() => refreshWorkspaceData(activeWS.id)}
+            onRefreshGroups={() => refreshDuplicateGroups(activeWS.id)}
             onSimilarityChange={(pct) => void handleSimilarityChange(pct)}
           />
         ) : activeTab === "renamer" ? (

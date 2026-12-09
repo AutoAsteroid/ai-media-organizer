@@ -53,19 +53,22 @@ type CreateWorkspaceRequest struct {
 
 // DuplicateMemberDTO pairs a duplicate group member decision with media metadata and thumbnail URL.
 type DuplicateMemberDTO struct {
-	MediaID               string `json:"media_id"`
-	Filename              string `json:"filename"`
-	SourcePath            string `json:"source_path"`
-	MediaType             string `json:"media_type"`
-	IsDestinationExisting bool   `json:"is_destination_existing"`
-	SizeBytes             int64  `json:"size_bytes"`
-	Width                 int    `json:"width"`
-	Height                int    `json:"height"`
-	DateISO               string `json:"date_iso"`
-	ThumbURL              string `json:"thumb_url"`
-	MediaURL              string `json:"media_url"`
-	DistanceToKeeper      int    `json:"distance_to_keeper"`
-	Decision              string `json:"decision"`
+	MediaID                string `json:"media_id"`
+	Filename               string `json:"filename"`
+	SourcePath             string `json:"source_path"`
+	MediaType              string `json:"media_type"`
+	IsDestinationExisting  bool   `json:"is_destination_existing"`
+	SizeBytes              int64  `json:"size_bytes"`
+	Width                  int    `json:"width"`
+	Height                 int    `json:"height"`
+	DateISO                string `json:"date_iso"`
+	ThumbURL               string `json:"thumb_url"`
+	MediaURL               string `json:"media_url"`
+	DistanceToKeeper       int    `json:"distance_to_keeper"`
+	Decision               string `json:"decision"`
+	DuplicateOfMediaID     string `json:"duplicate_of_media_id"`
+	DuplicateOfFilename    string `json:"duplicate_of_filename"`
+	DuplicateSimilarityPct int    `json:"duplicate_similarity_pct"`
 }
 
 // DuplicateGroupDTO bundles a duplicate group with enriched member cards for the UI.
@@ -125,25 +128,30 @@ type SaveRuleRequest struct {
 
 // OrganizerItemDTO represents a virtualized grid item combining MediaItem + Assignment.
 type OrganizerItemDTO struct {
-	MediaID         string  `json:"media_id"`
-	Filename        string  `json:"filename"`
-	Extension       string  `json:"extension"`
-	SourcePath      string  `json:"source_path"`
-	MediaType       string  `json:"media_type"`
-	SizeBytes       int64   `json:"size_bytes"`
-	Width           int     `json:"width"`
-	Height          int     `json:"height"`
-	DateISO         string  `json:"date_iso"`
-	ThumbURL        string  `json:"thumb_url"`
-	MediaURL        string  `json:"media_url"`
-	FolderID        string  `json:"folder_id"`
-	Source          string  `json:"source"` // "rule", "ai", "manual", "review", or ""
-	Confidence      float64 `json:"confidence"`
-	Margin          float64 `json:"margin"`
-	IsSeed          bool    `json:"is_seed"`
-	IsLocked        bool    `json:"is_locked"`
-	ProposedRelPath string  `json:"proposed_rel_path"`
-	HasEmbedding    bool    `json:"has_embedding"`
+	MediaID                string  `json:"media_id"`
+	Filename               string  `json:"filename"`
+	Extension              string  `json:"extension"`
+	SourcePath             string  `json:"source_path"`
+	MediaType              string  `json:"media_type"`
+	SizeBytes              int64   `json:"size_bytes"`
+	Width                  int     `json:"width"`
+	Height                 int     `json:"height"`
+	DateISO                string  `json:"date_iso"`
+	ThumbURL               string  `json:"thumb_url"`
+	MediaURL               string  `json:"media_url"`
+	FolderID               string  `json:"folder_id"`
+	Source                 string  `json:"source"` // "rule", "ai", "manual", "review", or ""
+	Confidence             float64 `json:"confidence"`
+	Margin                 float64 `json:"margin"`
+	IsSeed                 bool    `json:"is_seed"`
+	IsLocked               bool    `json:"is_locked"`
+	ProposedRelPath        string  `json:"proposed_rel_path"`
+	HasEmbedding           bool    `json:"has_embedding"`
+	DuplicateOfMediaID     string  `json:"duplicate_of_media_id"`
+	DuplicateOfFilename    string  `json:"duplicate_of_filename"`
+	DuplicateSimilarityPct int     `json:"duplicate_similarity_pct"`
+	SkipOnApply            bool    `json:"skip_on_apply"`
+	DuplicateDecision      string  `json:"duplicate_decision"`
 }
 
 // ClassifyRequest passes live threshold/weight slider values from the UI.

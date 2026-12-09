@@ -19,6 +19,7 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/app"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/classifier"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/fsops"
 )
 
@@ -294,12 +295,80 @@ func TestEndToEndServiceFlow(t *testing.T) {
 			toQuarantine = append(toQuarantine, m.MediaID)
 		}
 	}
+	if len(toQuarantine) != 1 {
+		t.Fatalf("expected one duplicate candidate, got %v", toQuarantine)
+	}
+	triageID := toQuarantine[0]
+	if err := svc.SetDuplicateMemberDecision(groupsBeforeQ[0].ID, triageID, string(db.DecisionSkipOnApply)); err != nil {
+		t.Fatalf("mark duplicate skip-on-apply: %v", err)
+	}
+	triagedView, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil {
+		t.Fatalf("GetWorkspaceView after virtual skip: %v", err)
+	}
+	var duplicateFolderID string
+	for _, folder := range triagedView.Folders {
+		if folder.Name == "Duplicates" {
+			duplicateFolderID = folder.ID
+		}
+	}
+	var skippedItem *app.OrganizerItemDTO
+	for i := range triagedView.Items {
+		if triagedView.Items[i].MediaID == triageID {
+			skippedItem = &triagedView.Items[i]
+		}
+	}
+	if duplicateFolderID == "" || skippedItem == nil || !skippedItem.SkipOnApply ||
+		skippedItem.FolderID != duplicateFolderID || skippedItem.Source != "duplicate" || skippedItem.DuplicateOfFilename == "" {
+		t.Fatalf("skip-on-apply item should appear in virtual Duplicates with lineage and triage state: folder=%q item=%+v", duplicateFolderID, skippedItem)
+	}
+	applyPlan, err := svc.PlanApply(ws.ID, "copy", false)
+	if err != nil || applyPlan.SkippedCount != 1 || applyPlan.QuarantineCount != 0 {
+		t.Fatalf("apply plan should count skipped duplicate without queueing an operation: %+v err=%v", applyPlan, err)
+	}
+	if err := svc.SetDuplicateMemberDecision(groupsBeforeQ[0].ID, triageID, string(db.DecisionUndecided)); err != nil {
+		t.Fatalf("restore duplicate to review: %v", err)
+	}
+	if err := svc.SetDuplicateMemberDecision(groupsBeforeQ[0].ID, triageID, string(db.DecisionQuarantine)); err != nil {
+		t.Fatalf("mark duplicate quarantine-on-apply: %v", err)
+	}
+	quarantineView, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil {
+		t.Fatalf("GetWorkspaceView after virtual quarantine: %v", err)
+	}
+	var quarantinedItem *app.OrganizerItemDTO
+	for i := range quarantineView.Items {
+		if quarantineView.Items[i].MediaID == triageID {
+			quarantinedItem = &quarantineView.Items[i]
+		}
+	}
+	quarantinePlan, err := svc.PlanApply(ws.ID, "copy", false)
+	if err != nil || quarantinedItem == nil || quarantinedItem.FolderID != duplicateFolderID ||
+		quarantinedItem.DuplicateDecision != string(db.DecisionQuarantine) || quarantinePlan.QuarantineCount != 1 {
+		t.Fatalf("quarantine-on-apply item should appear in virtual Duplicates and Apply summary: item=%+v plan=%+v err=%v", quarantinedItem, quarantinePlan, err)
+	}
+	if err := svc.SetDuplicateMemberDecision(groupsBeforeQ[0].ID, triageID, string(db.DecisionUndecided)); err != nil {
+		t.Fatalf("restore quarantined duplicate to review: %v", err)
+	}
 	qRes, err := svc.QuarantineDuplicates(ws.ID, toQuarantine)
 	if err != nil || qRes.Succeeded == 0 {
 		t.Fatalf("QuarantineDuplicates: %+v err=%v", qRes, err)
 	}
 	if groupsAfterQ, err := svc.GetDuplicateGroups(ws.ID, ""); err != nil || len(groupsAfterQ) != 0 {
 		t.Fatalf("expected 0 active duplicate groups after quarantine, got %+v err=%v", groupsAfterQ, err)
+	}
+	keeperID := triageID
+	if err := repo.New(store).ReplaceDuplicateGroups(context.Background(), ws.ID, db.DuplicateGroupExact, []db.DuplicateGroupInput{{
+		Group:   db.DuplicateGroup{ID: "stale-singleton", WorkspaceID: ws.ID, GroupType: db.DuplicateGroupExact, SignatureKey: "stale", KeeperMediaID: &keeperID},
+		Members: []db.DuplicateMember{{MediaID: triageID, Decision: db.DecisionKeep}},
+	}}); err != nil {
+		t.Fatalf("seed stale singleton duplicate group: %v", err)
+	}
+	if singletonGroups, err := svc.GetDuplicateGroups(ws.ID, ""); err != nil || len(singletonGroups) != 0 {
+		t.Fatalf("singleton duplicate groups should not be shown in review: %+v err=%v", singletonGroups, err)
+	}
+	if err := repo.New(store).ReplaceDuplicateGroups(context.Background(), ws.ID, db.DuplicateGroupExact, nil); err != nil {
+		t.Fatalf("clear stale singleton duplicate group: %v", err)
 	}
 	if percAfterQ, err := svc.RecomputePerceptualDuplicates(ws.ID, 60); err != nil || len(percAfterQ) != 0 {
 		t.Fatalf("expected 0 perceptual groups after quarantine even at 60%%, got %+v err=%v", percAfterQ, err)

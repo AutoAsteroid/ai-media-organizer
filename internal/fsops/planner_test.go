@@ -102,6 +102,116 @@ func TestPlanApplyCollisionsAndCompanions(t *testing.T) {
 	}
 }
 
+func TestDuplicateVirtualTriageAndApplyUndo(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	_ = os.MkdirAll(src, 0o755)
+	for name, body := range map[string]string{"keep.jpg": "keeper", "skip.jpg": "skipped", "quarantine.jpg": "quarantine"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("Triage", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Photos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	items := []db.MediaItem{}
+	for id, name := range map[string]string{"k": "keep.jpg", "s": "skip.jpg", "q": "quarantine.jpg"} {
+		p := filepath.Join(src, name)
+		h, _ := scanner.ComputeXXHash64(p)
+		items = append(items, db.MediaItem{ID: id, WorkspaceID: ws.ID, SourcePath: p, Filename: name, Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 9, XXHash64: h, FileModifiedAt: now, SkipOnApply: id == "s"})
+	}
+	if err := r.UpsertMediaItems(ctx, items); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{{MediaID: "k", WorkspaceID: ws.ID, FolderID: &f.ID, Source: db.SourceAI, ProposedRelPath: "Photos/keep.jpg"}, {MediaID: "s", WorkspaceID: ws.ID, FolderID: &f.ID, Source: db.SourceAI, ProposedRelPath: "Photos/skip.jpg"}, {MediaID: "q", WorkspaceID: ws.ID, FolderID: &f.ID, Source: db.SourceAI, ProposedRelPath: "Photos/quarantine.jpg"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	keeper := "k"
+	if err := r.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, []db.DuplicateGroupInput{{Group: db.DuplicateGroup{ID: "g", WorkspaceID: ws.ID, GroupType: db.DuplicateGroupExact, SignatureKey: "sig", KeeperMediaID: &keeper}, Members: []db.DuplicateMember{{MediaID: "k", Decision: db.DecisionKeep}, {MediaID: "s", Decision: db.DecisionSkipOnApply}, {MediaID: "q", Decision: db.DecisionQuarantine}}}}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.TotalFiles != 2 {
+		t.Fatalf("skip_on_apply must leave one file out of Apply, got %d", plan.TotalFiles)
+	}
+	if plan.SkippedCount != 1 || plan.QuarantineCount != 1 {
+		t.Fatalf("expected apply summary to count one skipped and one quarantined duplicate, got skipped=%d quarantine=%d", plan.SkippedCount, plan.QuarantineCount)
+	}
+	var quarantineOp *fsops.PlannedOp
+	for i := range plan.Operations {
+		if plan.Operations[i].MediaID == "q" {
+			quarantineOp = &plan.Operations[i]
+		}
+	}
+	if quarantineOp == nil || filepath.Base(filepath.Dir(quarantineOp.DstPath)) != "Duplicates" {
+		t.Fatalf("quarantine decision must target Duplicates/: %+v", quarantineOp)
+	}
+	res, err := fsops.ExecuteApply(ctx, r, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "Duplicates", "quarantine.jpg")); err != nil {
+		t.Fatalf("quarantine-on-apply was not executed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "skip.jpg")); err != nil {
+		t.Fatalf("skipped source must remain untouched: %v", err)
+	}
+	ops, err := r.ListBatchOperations(ctx, res.Batch.ID, false)
+	if err != nil || len(ops) == 0 {
+		t.Fatalf("expected operations_log records: %d %v", len(ops), err)
+	}
+	undo, err := fsops.UndoBatch(ctx, r, res.Batch.ID, nil)
+	if err != nil || undo.Status != db.BatchStatusUndone {
+		t.Fatalf("undo quarantine Apply: %+v %v", undo, err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "quarantine.jpg")); err != nil {
+		t.Fatalf("Undo did not restore quarantined source: %v", err)
+	}
+	if err := r.SetDuplicateMemberDecision(ctx, "g", "s", db.DecisionUndecided); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetMediaSkipOnApply(ctx, "s", false); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil || restored.TotalFiles != 3 {
+		t.Fatalf("restored duplicate should return to Apply queue: files=%d err=%v", restored.TotalFiles, err)
+	}
+	if err := r.SetDuplicateMemberDecision(ctx, "g", "k", db.DecisionQuarantine); err != nil {
+		t.Fatalf("designated keeper should be toggleable into quarantine: %v", err)
+	}
+	keeperQuarantinePlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
+	if err != nil || keeperQuarantinePlan.QuarantineCount != 2 {
+		t.Fatalf("Apply should include quarantined primary keeper and duplicate: quarantine=%d err=%v", keeperQuarantinePlan.QuarantineCount, err)
+	}
+	keeperQuarantined := false
+	for _, op := range keeperQuarantinePlan.Operations {
+		if op.MediaID == "k" && filepath.Base(filepath.Dir(op.DstPath)) == "Duplicates" {
+			keeperQuarantined = true
+		}
+	}
+	if !keeperQuarantined {
+		t.Fatal("primary keeper marked for quarantine must be planned into Duplicates/")
+	}
+}
+
 func TestPlanApplyFlagsMissingSourcesAndAllReviewGuardrail(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.OpenMemory()

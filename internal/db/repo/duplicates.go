@@ -18,11 +18,46 @@ func (r *Repo) ReplaceDuplicateGroups(
 	groups []db.DuplicateGroupInput,
 ) error {
 	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		priorDecisions := map[string]db.DuplicateDecision{}
+		priorKeeperByMember := map[string]string{}
+		priorRows, err := tx.QueryContext(ctx, `SELECT m.media_id, m.decision FROM duplicate_members m JOIN duplicate_groups g ON g.id = m.group_id WHERE g.workspace_id = ?`, workspaceID)
+		if err != nil {
+			return err
+		}
+		for priorRows.Next() {
+			var mediaID, decision string
+			if err := priorRows.Scan(&mediaID, &decision); err != nil {
+				priorRows.Close()
+				return err
+			}
+			priorDecisions[mediaID] = db.DuplicateDecision(decision)
+		}
+		if err := priorRows.Close(); err != nil {
+			return err
+		}
+		keeperRows, err := tx.QueryContext(ctx, `SELECT m.media_id, g.keeper_media_id FROM duplicate_members m JOIN duplicate_groups g ON g.id = m.group_id WHERE g.workspace_id = ? AND g.group_type = ? AND g.keeper_media_id IS NOT NULL`, workspaceID, string(groupType))
+		if err != nil {
+			return err
+		}
+		for keeperRows.Next() {
+			var memberID, keeperID string
+			if err := keeperRows.Scan(&memberID, &keeperID); err != nil {
+				keeperRows.Close()
+				return err
+			}
+			priorKeeperByMember[memberID] = keeperID
+		}
+		if err := keeperRows.Close(); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM duplicate_groups WHERE workspace_id = ? AND group_type = ?`,
 			workspaceID, string(groupType),
 		); err != nil {
 			return fmt.Errorf("repo: clear duplicate_groups: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE media_items SET duplicate_of_media_id = NULL, duplicate_of_filename = '', duplicate_similarity_pct = 0, duplicate_group_type = '' WHERE workspace_id = ? AND duplicate_group_type = ?`, workspaceID, string(groupType)); err != nil {
+			return err
 		}
 		if len(groups) == 0 {
 			return nil
@@ -48,6 +83,17 @@ func (r *Repo) ReplaceDuplicateGroups(
 		now := time.Now().UTC()
 		for _, in := range groups {
 			g := in.Group
+			memberIDs := make(map[string]bool, len(in.Members))
+			for _, m := range in.Members {
+				memberIDs[m.MediaID] = true
+			}
+			for _, m := range in.Members {
+				if keeperID := priorKeeperByMember[m.MediaID]; keeperID != "" && memberIDs[keeperID] {
+					keeper := keeperID
+					g.KeeperMediaID = &keeper
+					break
+				}
+			}
 			if g.ID == "" {
 				g.ID = db.NewID()
 			}
@@ -68,6 +114,9 @@ func (r *Repo) ReplaceDuplicateGroups(
 			}
 
 			for _, m := range in.Members {
+				if prior := priorDecisions[m.MediaID]; prior != "" {
+					m.Decision = prior
+				}
 				if m.Decision == "" {
 					m.Decision = db.DecisionUndecided
 				}
@@ -75,6 +124,19 @@ func (r *Repo) ReplaceDuplicateGroups(
 					g.ID, m.MediaID, m.DistanceToKeeper, string(m.Decision),
 				); err != nil {
 					return fmt.Errorf("repo: insert duplicate member (%s, %s): %w", g.ID, m.MediaID, err)
+				}
+				if g.KeeperMediaID != nil && m.MediaID != *g.KeeperMediaID {
+					var keeperName string
+					if err := tx.QueryRowContext(ctx, `SELECT filename FROM media_items WHERE id = ?`, *g.KeeperMediaID).Scan(&keeperName); err != nil {
+						return err
+					}
+					pct := 100
+					if g.GroupType == db.DuplicateGroupPerceptual {
+						pct = 100 - m.DistanceToKeeper*100/64
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE media_items SET duplicate_of_media_id = ?, duplicate_of_filename = ?, duplicate_similarity_pct = ?, duplicate_group_type = ? WHERE id = ?`, *g.KeeperMediaID, keeperName, pct, string(g.GroupType), m.MediaID); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -178,9 +240,22 @@ func (r *Repo) SetDuplicateMemberDecision(
 	groupID, mediaID string,
 	decision db.DuplicateDecision,
 ) error {
+	if decision != db.DecisionKeep {
+		var isSelfLinked bool
+		if err := r.sql.QueryRowContext(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM media_items
+				WHERE id = ? AND duplicate_of_media_id = ?
+			)`, mediaID, mediaID).Scan(&isSelfLinked); err != nil {
+			return fmt.Errorf("repo: check duplicate lineage: %w", err)
+		}
+		if isSelfLinked {
+			return fmt.Errorf("repo: cannot triage an item linked as a duplicate of itself")
+		}
+	}
 	res, err := r.sql.ExecContext(ctx, `
-		UPDATE duplicate_members SET decision = ? WHERE group_id = ? AND media_id = ?`,
-		string(decision), groupID, mediaID,
+		UPDATE duplicate_members SET decision = ? WHERE media_id = ? AND EXISTS (SELECT 1 FROM duplicate_members selected WHERE selected.group_id = ? AND selected.media_id = ?)`,
+		string(decision), mediaID, groupID, mediaID,
 	)
 	if err != nil {
 		return fmt.Errorf("repo: set duplicate member decision: %w", err)

@@ -133,7 +133,7 @@ func FindExactDuplicates(items []db.MediaItem, priority []TieBreakerCriterion) [
 
 		members := make([]db.DuplicateMember, 0, len(grp))
 		for _, it := range grp {
-			dec := db.DecisionQuarantine
+			dec := db.DecisionUndecided
 			if it.ID == keeperID {
 				dec = db.DecisionKeep
 			}
@@ -227,7 +227,7 @@ func FindPerceptualDuplicates(
 
 		members := make([]db.DuplicateMember, 0, len(grp))
 		for _, it := range grp {
-			dec := db.DecisionQuarantine
+			dec := db.DecisionUndecided
 			if it.ID == keeperID {
 				dec = db.DecisionKeep
 			}

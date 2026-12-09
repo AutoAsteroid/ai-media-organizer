@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { AlertTriangle, Check, Maximize2, ShieldAlert, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, Maximize2, ShieldAlert } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
 import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
 import type { DuplicateGroupDTO } from "../types/api";
@@ -8,7 +8,8 @@ interface Props {
   workspaceID: string;
   groups: DuplicateGroupDTO[];
   similarityPercent: number;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
+  onRefreshGroups: () => Promise<void>;
   onSimilarityChange: (pct: number) => void;
 }
 
@@ -16,25 +17,88 @@ const PRESETS = [
   { label: "Exact Visual (100%)", pct: 100 },
   { label: "Strict (90%)", pct: 90 },
   { label: "Balanced (85%)", pct: 85 },
-  { label: "Loose (75%)", pct: 75 },
 ];
 
 export function DuplicatesTab({
-  workspaceID,
   groups,
   similarityPercent,
   onRefresh,
+  onRefreshGroups,
   onSimilarityChange,
 }: Props) {
   const [filterType, setFilterType] = useState<"all" | "exact" | "perceptual">("all");
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState("");
-  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [queue, setQueue] = useState<"needs_review" | "skipped" | "quarantined">("needs_review");
+  const [selected, setSelected] = useState<string[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const decisionQueues = useRef(new Map<string, Promise<void>>());
+  const triageInFlight = useRef(false);
+  const [keepOverrideGroups, setKeepOverrideGroups] = useState<Set<string>>(() => new Set());
+  const [decisionOverrides, setDecisionOverrides] = useState<Record<string, DuplicateGroupDTO["members"][number]["decision"]>>({});
 
-  const visibleGroups = useMemo(() => {
-    return groups.filter((g) => filterType === "all" || g.group_type === filterType);
-  }, [groups, filterType]);
+  const effectiveGroups = useMemo(() => groups.map((g) => ({
+    ...g,
+    members: g.members.map((m) => {
+      const decision = decisionOverrides[`${g.id}:${m.media_id}`];
+      return decision ? { ...m, decision } : m;
+    }),
+  })), [groups, decisionOverrides]);
+
+  useEffect(() => {
+    setDecisionOverrides((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [key, decision] of Object.entries(current)) {
+        const [groupID, mediaID] = key.split(":");
+        const member = groups.find((group) => group.id === groupID)?.members.find((item) => item.media_id === mediaID);
+        if (member?.decision === decision) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [groups]);
+
+  const statusCounts = useMemo(() => {
+    const count = (matches: (decision: string) => boolean) => new Set(
+      effectiveGroups.flatMap((g) => g.members
+        .filter((m) => m.duplicate_of_media_id !== m.media_id && matches(m.decision))
+        .map((m) => m.media_id)),
+    ).size;
+    return {
+      needs_review: count((decision) => decision !== "keep" && decision !== "skip_on_apply" && decision !== "quarantine"),
+      skipped: count((decision) => decision === "skip_on_apply"),
+      quarantined: count((decision) => decision === "quarantine"),
+    };
+  }, [effectiveGroups]);
+
+  const statusGroups = useMemo(
+    () => effectiveGroups
+      .map((g) => {
+        const members = g.members.map((m) => m.duplicate_of_media_id === m.media_id
+          ? { ...m, decision: "keep" as const }
+          : m);
+        return {
+          ...g,
+          allKeep: members.length > 0 && members.every((m) => m.decision === "keep"),
+          members: members.filter((m) => queue === "needs_review"
+          ? m.decision !== "skip_on_apply" && m.decision !== "quarantine"
+          : m.decision === (queue === "skipped" ? "skip_on_apply" : "quarantine")),
+        };
+      })
+      .filter((g) => g.members.length > 0 && (queue !== "needs_review"
+        || g.members.some((m) => m.decision !== "keep")
+        || g.allKeep
+        || (keepOverrideGroups.has(g.id) && g.members.every((m) => m.decision === "keep")))),
+    [effectiveGroups, queue, keepOverrideGroups],
+  );
+
+  const visibleGroups = useMemo(
+    () => statusGroups.filter((g) => filterType === "all" || g.group_type === filterType),
+    [statusGroups, filterType],
+  );
 
   const previewItems = useMemo<PreviewMediaItem[]>(() => {
     const items: PreviewMediaItem[] = [];
@@ -51,9 +115,9 @@ export function DuplicatesTab({
           width: m.width,
           height: m.height,
           date_iso: m.date_iso,
-          badge: m.decision === "keep" ? "Keep" : "Quarantine",
+          badge: m.decision === "keep" ? "KEEP" : m.decision === "skip_on_apply" ? "Skipped" : m.decision === "quarantine" ? "Quarantined" : "DUPLICATE",
           badgeColorClass: m.decision === "keep" ? "bg-emerald-600 text-white" : "bg-amber-600 text-white",
-          subtitle: m.is_destination_existing
+          subtitle: m.duplicate_of_filename && m.duplicate_of_media_id !== m.media_id ? `Duplicate of ${m.duplicate_of_filename} (${m.duplicate_similarity_pct}%)` : m.is_destination_existing
             ? "Existing destination file"
             : g.group_type === "perceptual" && m.distance_to_keeper > 0
               ? `${m.distance_to_keeper} bit perceptual difference`
@@ -64,50 +128,82 @@ export function DuplicatesTab({
     return items;
   }, [visibleGroups]);
 
-  const quarantineCandidates = useMemo(() => {
-    const ids: string[] = [];
-    for (const g of visibleGroups) {
-      for (const m of g.members) {
-        if (m.decision === "quarantine" && !m.is_destination_existing) {
-          ids.push(m.media_id);
-        }
-      }
-    }
-    return ids;
-  }, [visibleGroups]);
+  const queuedGroups = visibleGroups;
 
-  const toggleDecision = async (groupID: string, mediaID: string, current: string) => {
-    const next = current === "keep" ? "quarantine" : "keep";
-    await backend().SetDuplicateMemberDecision(groupID, mediaID, next);
-    onRefresh();
+  const duplicateCandidates = useMemo(() => {
+    if (queue !== "needs_review") return [];
+    const seen = new Set<string>();
+    return queuedGroups.flatMap((g) => g.members
+      .filter((m) => m.duplicate_of_media_id !== m.media_id && m.decision !== "keep" && !m.is_destination_existing && !seen.has(m.media_id))
+      .map((m) => { seen.add(m.media_id); return { groupID: g.id, mediaID: m.media_id }; }));
+  }, [queuedGroups, queue]);
+
+  const toggleKeep = async (groupID: string, mediaID: string, isKeep: boolean) => {
+    if (busy || triageInFlight.current) return;
+    const key = `${groupID}:${mediaID}`;
+    const decision = isKeep ? "undecided" : "keep";
+    setDecisionOverrides((current) => ({ ...current, [key]: decision }));
+    if (!isKeep) {
+      setKeepOverrideGroups((current) => new Set(current).add(groupID));
+    }
+    const previous = decisionQueues.current.get(key) || Promise.resolve();
+    let saved = false;
+    const update = previous.catch(() => undefined).then(async () => {
+      await backend().SetDuplicateMemberDecision(groupID, mediaID, decision);
+      saved = true;
+      await onRefreshGroups();
+    });
+    decisionQueues.current.set(key, update);
+    try {
+      setBanner("");
+      await update;
+    } catch (e) {
+      if (!saved) {
+        setDecisionOverrides((current) => {
+          if (current[key] !== decision) return current;
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+        setBanner(`Error: ${String(e)}`);
+      } else {
+        setBanner(`Decision saved, but the review list could not refresh: ${String(e)}`);
+      }
+    } finally {
+      if (decisionQueues.current.get(key) === update) decisionQueues.current.delete(key);
+    }
   };
 
-  const handleQuarantine = async () => {
-    if (quarantineCandidates.length === 0) return;
+  const triageSelected = async (decision: "skip_on_apply" | "quarantine" | "undecided") => {
+    if (busy || triageInFlight.current) return;
+    const targets = queue === "needs_review"
+      ? duplicateCandidates
+      : selected.map((key) => {
+        const [groupID, mediaID] = key.split(":");
+        return { groupID, mediaID };
+      });
+    if (!targets.length) return;
+    triageInFlight.current = true;
     setBusy(true);
-    setBanner("");
     try {
-      const res = await backend().QuarantineDuplicates(workspaceID, quarantineCandidates);
-      setBanner(`Moved ${res.succeeded} duplicate/companion file(s) to Duplicates/. Undoable from History.`);
-      onRefresh();
+      await Promise.all([...decisionQueues.current.values()]);
+      for (const { groupID, mediaID } of targets) await backend().SetDuplicateMemberDecision(groupID, mediaID, decision);
+      setKeepOverrideGroups((current) => {
+        const next = new Set(current);
+        for (const { groupID } of targets) next.delete(groupID);
+        return next;
+      });
+      setDecisionOverrides((current) => {
+        const next = { ...current };
+        for (const { groupID, mediaID } of targets) delete next[`${groupID}:${mediaID}`];
+        return next;
+      });
+      setSelected([]); setBanner(decision === "skip_on_apply" ? "Selected duplicates will be skipped during Apply; source files remain untouched." : decision === "quarantine" ? "Selected duplicates are queued for Duplicates/ during Review & Apply." : "Selected duplicates restored to Needs Review.");
+      await onRefresh();
     } catch (e) {
       setBanner(`Error: ${String(e)}`);
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePurge = async () => {
-    setBusy(true);
-    setBanner("");
-    try {
-      const res = await backend().PurgeQuarantine(workspaceID, true);
-      setConfirmPurge(false);
-      setBanner(`Permanently purged ${res.purged_files} file(s), freeing ${formatBytes(res.freed_bytes)}.`);
-      onRefresh();
-    } catch (e) {
-      setBanner(`Purge error: ${String(e)}`);
-    } finally {
+      triageInFlight.current = false;
       setBusy(false);
     }
   };
@@ -116,6 +212,8 @@ export function DuplicatesTab({
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/60 px-5 py-3">
         <div className="flex items-center gap-2">
+          {(["needs_review", "skipped", "quarantined"] as const).map(q => <button key={q} onClick={() => { setQueue(q); setSelected([]); }} className={`rounded-lg px-3 py-1.5 text-xs font-medium ${queue === q ? "bg-emerald-700 text-white" : "bg-slate-800 text-slate-300"}`}>{q === "needs_review" ? "Needs Review" : q === "skipped" ? "Skipped" : "Quarantined"} ({statusCounts[q]})</button>)}
+          <span aria-hidden="true" className="mx-1 h-6 border-l border-slate-700" />
           {(["all", "exact", "perceptual"] as const).map((t) => (
             <button
               key={t}
@@ -124,7 +222,7 @@ export function DuplicatesTab({
                 filterType === t ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
               }`}
             >
-              {t} ({groups.filter((g) => t === "all" || g.group_type === t).length})
+              {t === "all" ? "All Types" : `${t === "exact" ? "Exact" : "Perceptual"} (${statusGroups.filter((g) => g.group_type === t).length})`}
             </button>
           ))}
         </div>
@@ -141,7 +239,7 @@ export function DuplicatesTab({
               className="w-28 accent-indigo-500"
             />
             <span className="w-10 text-right font-mono text-xs text-indigo-300">{similarityPercent}%</span>
-            <div className="hidden gap-1 xl:flex">
+            <div className="flex shrink-0 gap-1">
               {PRESETS.map((p) => (
                 <button
                   key={p.pct}
@@ -156,34 +254,12 @@ export function DuplicatesTab({
             </div>
           </div>
 
-          <button
-            disabled={busy || quarantineCandidates.length === 0}
-            onClick={handleQuarantine}
-            className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-40"
-          >
-            <ShieldAlert className="h-4 w-4" />
-            Quarantine Marked ({quarantineCandidates.length})
-          </button>
-
-          {!confirmPurge ? (
-            <button
-              disabled={busy}
-              onClick={() => setConfirmPurge(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-rose-700/60 bg-rose-950/40 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-900/50"
-            >
-              <Trash2 className="h-4 w-4" /> Purge Quarantine
+          {queue === "needs_review" ? <>
+            <button disabled={busy || duplicateCandidates.length === 0} onClick={() => void triageSelected("skip_on_apply")} className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40">
+              Skip ({duplicateCandidates.length})
             </button>
-          ) : (
-            <div className="flex items-center gap-1.5 rounded-lg border border-rose-600 bg-rose-950 px-2.5 py-1">
-              <span className="text-xs text-rose-200">Delete permanently?</span>
-              <button onClick={handlePurge} className="rounded bg-rose-600 px-2 py-0.5 text-xs font-semibold text-white">
-                Confirm
-              </button>
-              <button onClick={() => setConfirmPurge(false)} className="rounded px-2 py-0.5 text-xs text-slate-300">
-                Cancel
-              </button>
-            </div>
-          )}
+            <button disabled={busy || duplicateCandidates.length === 0} onClick={() => void triageSelected("quarantine")} className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"><ShieldAlert className="h-4 w-4"/> Quarantine ({duplicateCandidates.length})</button>
+          </> : <button disabled={busy || !selected.length} onClick={() => void triageSelected("undecided")} className={`rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${selected.length ? "bg-emerald-600 text-white hover:bg-emerald-500" : "border border-slate-700 text-slate-200"}`}>Restore to Review ({selected.length})</button>}
         </div>
       </div>
 
@@ -192,14 +268,14 @@ export function DuplicatesTab({
       )}
 
       <div className="flex-1 space-y-4 overflow-y-auto p-5">
-        {visibleGroups.length === 0 ? (
+        {queuedGroups.length === 0 ? (
           <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-slate-400">
             <Check className="mb-2 h-8 w-8 text-emerald-500" />
             <p className="text-sm font-medium text-slate-200">No duplicate groups detected at {similarityPercent}% similarity.</p>
             <p className="mt-1 text-xs">Scan a workspace or lower the perceptual similarity slider to review near-duplicates.</p>
           </div>
         ) : (
-          visibleGroups.map((g) => (
+          queuedGroups.map((g) => (
             <div key={g.id} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
               <div className="mb-3 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2">
@@ -214,16 +290,28 @@ export function DuplicatesTab({
                 </div>
                 <span className="text-slate-400">{g.members.length} files</span>
               </div>
-
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {g.members.map((m) => {
-                  const keep = m.decision === "keep";
+                  const isSelfLinked = m.duplicate_of_media_id === m.media_id;
+                  const keep = m.decision === "keep" || isSelfLinked;
+                  const selectionKey = `${g.id}:${m.media_id}`;
+                  const keeper = g.members.find((member) => member.media_id === g.keeper_media_id && member.media_id !== m.media_id);
+                  const duplicateOf = m.duplicate_of_media_id !== m.media_id
+                    ? m.duplicate_of_filename || keeper?.filename
+                    : keeper?.filename;
                   return (
                     <div
                       key={m.media_id}
-                      onClick={() => !m.is_destination_existing && toggleDecision(g.id, m.media_id, m.decision)}
-                      className={`cursor-pointer overflow-hidden rounded-lg border transition ${
-                        keep
+                      title={queue === "needs_review" && isSelfLinked ? "Self-linked items cannot be triaged as duplicates" : undefined}
+                      onClick={() => queue === "needs_review"
+                        ? isSelfLinked ? undefined : void toggleKeep(g.id, m.media_id, keep)
+                        : setSelected(s => s.includes(selectionKey) ? s.filter(x => x !== selectionKey) : [...s, selectionKey])}
+                      className={`${queue === "needs_review" && isSelfLinked ? "cursor-default" : "cursor-pointer"} overflow-hidden rounded-lg border transition ${
+                        selected.includes(selectionKey)
+                          ? queue === "needs_review"
+                            ? "border-indigo-400 ring-1 ring-indigo-400/60"
+                            : "border-emerald-400 ring-1 ring-emerald-400/60"
+                          : keep
                           ? "border-emerald-500/70 bg-emerald-950/20"
                           : "border-amber-600/60 bg-amber-950/15 opacity-90"
                       }`}
@@ -239,7 +327,7 @@ export function DuplicatesTab({
                             keep ? "bg-emerald-600 text-white" : "bg-amber-600 text-white"
                           }`}
                         >
-                          {keep ? "Keep" : "Quarantine"}
+                          {keep ? "KEEP" : m.decision === "skip_on_apply" ? "SKIPPED" : m.decision === "quarantine" ? "QUARANTINED" : "DUPLICATE"}
                         </span>
                         {m.is_destination_existing && (
                           <span className="absolute right-2 top-2 rounded bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white">
@@ -263,6 +351,7 @@ export function DuplicatesTab({
                         <p className="truncate font-medium text-white" title={m.source_path}>
                           {m.filename}
                         </p>
+                        {m.decision === "keep" ? <p className="text-[10px] text-emerald-300">Keeper</p> : duplicateOf ? <p className="text-[10px] text-indigo-300">Duplicate of {duplicateOf} ({m.duplicate_similarity_pct || 100}%)</p> : <p className="text-[10px] text-slate-400">Duplicate candidate</p>}
                         <div className="flex items-center justify-between text-[11px] text-slate-400">
                           <span>{m.width && m.height ? `${m.width}×${m.height}` : m.media_type}</span>
                           <span>{formatBytes(m.size_bytes)}</span>

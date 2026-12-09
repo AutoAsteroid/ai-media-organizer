@@ -24,8 +24,10 @@ func (r *Repo) UpsertMediaItems(ctx context.Context, items []db.MediaItem) error
 				id, workspace_id, source_path, filename, extension, media_type,
 				is_destination_existing, size_bytes, width, height, duration_ms,
 				xxhash64, phash64, dhash64, exif_taken_at, file_created_at,
-				file_modified_at, thumb_path, status, scan_error, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				file_modified_at, thumb_path, status, scan_error,
+				skip_on_apply, duplicate_of_media_id, duplicate_of_filename,
+				duplicate_similarity_pct, duplicate_group_type, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (workspace_id, source_path) DO UPDATE SET
 				filename                = excluded.filename,
 				extension               = excluded.extension,
@@ -72,6 +74,8 @@ func (r *Repo) UpsertMediaItems(ctx context.Context, items []db.MediaItem) error
 				formatTimePtr(it.ExifTakenAt), formatTimePtr(it.FileCreatedAt),
 				formatTime(it.FileModifiedAt), nullStringFromStr(it.ThumbPath),
 				string(it.Status), nullStringFromStr(it.ScanError),
+				boolToInt(it.SkipOnApply), nullStringFromPtr(it.DuplicateOfMediaID),
+				it.DuplicateOfFilename, it.DuplicateSimilarityPct, it.DuplicateGroupType,
 				formatTime(it.CreatedAt), formatTime(it.UpdatedAt),
 			)
 			if err != nil {
@@ -88,7 +92,9 @@ func (r *Repo) GetMediaItem(ctx context.Context, id string) (db.MediaItem, error
 		SELECT id, workspace_id, source_path, filename, extension, media_type,
 		       is_destination_existing, size_bytes, width, height, duration_ms,
 		       xxhash64, phash64, dhash64, exif_taken_at, file_created_at,
-		       file_modified_at, thumb_path, status, scan_error, created_at, updated_at
+		       file_modified_at, thumb_path, status, scan_error,
+		       skip_on_apply, duplicate_of_media_id, duplicate_of_filename,
+		       duplicate_similarity_pct, duplicate_group_type, created_at, updated_at
 		FROM media_items WHERE id = ?`, id)
 	return scanMediaItem(row)
 }
@@ -119,7 +125,9 @@ func (r *Repo) ListMediaItems(ctx context.Context, filter db.MediaFilter) ([]db.
 		SELECT id, workspace_id, source_path, filename, extension, media_type,
 		       is_destination_existing, size_bytes, width, height, duration_ms,
 		       xxhash64, phash64, dhash64, exif_taken_at, file_created_at,
-		       file_modified_at, thumb_path, status, scan_error, created_at, updated_at
+		       file_modified_at, thumb_path, status, scan_error,
+		       skip_on_apply, duplicate_of_media_id, duplicate_of_filename,
+		       duplicate_similarity_pct, duplicate_group_type, created_at, updated_at
 		FROM media_items`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -187,14 +195,51 @@ func (r *Repo) RelocateMediaWithStatus(ctx context.Context, mediaID, newPath str
 		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE media_items
-			SET source_path = ?, filename = ?, is_destination_existing = ?, status = ?, updated_at = ?
+			SET source_path = ?,
+			    filename = ?,
+			    is_destination_existing = ?,
+			    status = ?,
+			    skip_on_apply = CASE WHEN ? = 'quarantined' THEN 0 ELSE skip_on_apply END,
+			    updated_at = ?
 			WHERE id = ?`,
-			newPath, filepath.Base(newPath), boolToInt(isDestExisting), string(status), now, mediaID,
+			newPath, filepath.Base(newPath), boolToInt(isDestExisting), string(status), string(status), now, mediaID,
 		)
 		if err != nil {
 			return fmt.Errorf("repo: relocate media item: %w", err)
 		}
 		return requireOneRow(res)
+	})
+}
+
+// SetMediaSkipOnApply toggles the virtual skip_on_apply flag on a media item
+// and keeps non-keeper duplicate_members decisions synchronized cleanly.
+func (r *Repo) SetMediaSkipOnApply(ctx context.Context, mediaID string, skip bool) error {
+	now := formatTime(time.Now().UTC())
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE media_items SET skip_on_apply = ?, updated_at = ? WHERE id = ?`,
+			boolToInt(skip), now, mediaID,
+		)
+		if err != nil {
+			return fmt.Errorf("repo: set skip_on_apply: %w", err)
+		}
+		if err := requireOneRow(res); err != nil {
+			return err
+		}
+		if skip {
+			if _, err := tx.ExecContext(ctx, `
+			UPDATE duplicate_members
+			SET decision = ?
+			WHERE media_id = ?
+			  AND group_id IN (
+				SELECT id FROM duplicate_groups WHERE COALESCE(keeper_media_id, '') != ?
+			  )`,
+				string(db.DecisionSkipOnApply), mediaID, mediaID,
+			); err != nil {
+				return fmt.Errorf("repo: sync duplicate_members for skip_on_apply: %w", err)
+			}
+		}
+		return nil
 	})
 }
 
@@ -279,15 +324,17 @@ func (r *Repo) ListWorkspaceEmbeddings(ctx context.Context, workspaceID string) 
 func scanMediaItem(r rowScanner) (db.MediaItem, error) {
 	var it db.MediaItem
 	var mediaType, status, fileModStr, createdStr, updatedStr string
-	var isDest int
+	var isDest, skipOnApply int
 	var width, height, durationMs, phash, dhash sql.NullInt64
-	var exifAt, fileCreatedAt, thumbPath, scanErr sql.NullString
+	var exifAt, fileCreatedAt, thumbPath, scanErr, dupOfID sql.NullString
 
 	err := r.Scan(
 		&it.ID, &it.WorkspaceID, &it.SourcePath, &it.Filename, &it.Extension, &mediaType,
 		&isDest, &it.SizeBytes, &width, &height, &durationMs,
 		&it.XXHash64, &phash, &dhash, &exifAt, &fileCreatedAt,
-		&fileModStr, &thumbPath, &status, &scanErr, &createdStr, &updatedStr,
+		&fileModStr, &thumbPath, &status, &scanErr,
+		&skipOnApply, &dupOfID, &it.DuplicateOfFilename,
+		&it.DuplicateSimilarityPct, &it.DuplicateGroupType, &createdStr, &updatedStr,
 	)
 	if err != nil {
 		return db.MediaItem{}, mapErrNotFound(err)
@@ -296,6 +343,7 @@ func scanMediaItem(r rowScanner) (db.MediaItem, error) {
 	it.MediaType = db.MediaType(mediaType)
 	it.Status = db.MediaStatus(status)
 	it.IsDestinationExisting = isDest != 0
+	it.SkipOnApply = skipOnApply != 0
 	it.Width = intPtrFromNullInt64(width)
 	it.Height = intPtrFromNullInt64(height)
 	it.DurationMs = intPtrFromNullInt64(durationMs)
@@ -303,6 +351,10 @@ func scanMediaItem(r rowScanner) (db.MediaItem, error) {
 	it.DHash64 = uint64PtrFromNullInt64(dhash)
 	it.ThumbPath = thumbPath.String
 	it.ScanError = scanErr.String
+	if dupOfID.Valid && dupOfID.String != "" {
+		v := dupOfID.String
+		it.DuplicateOfMediaID = &v
+	}
 
 	if it.ExifTakenAt, err = parseTimePtr(exifAt); err != nil {
 		return db.MediaItem{}, fmt.Errorf("repo: parse exif_taken_at: %w", err)

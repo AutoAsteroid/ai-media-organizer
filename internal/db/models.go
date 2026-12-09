@@ -45,9 +45,10 @@ const (
 type DuplicateDecision string
 
 const (
-	DecisionKeep       DuplicateDecision = "keep"
-	DecisionQuarantine DuplicateDecision = "quarantine"
-	DecisionUndecided  DuplicateDecision = "undecided"
+	DecisionKeep        DuplicateDecision = "keep"
+	DecisionSkipOnApply DuplicateDecision = "skip_on_apply"
+	DecisionQuarantine  DuplicateDecision = "quarantine"
+	DecisionUndecided   DuplicateDecision = "undecided"
 )
 
 // AssignmentSource indicates which subsystem produced a virtual folder assignment.
@@ -127,28 +128,33 @@ type Workspace struct {
 
 // MediaItem represents a scanned file in a source directory or read-only destination index.
 type MediaItem struct {
-	ID                    string
-	WorkspaceID           string
-	SourcePath            string
-	Filename              string
-	Extension             string
-	MediaType             MediaType
-	IsDestinationExisting bool
-	SizeBytes             int64
-	Width                 *int
-	Height                *int
-	DurationMs            *int
-	XXHash64              string
-	PHash64               *uint64 // Stored losslessly as signed int64 in SQLite
-	DHash64               *uint64 // Stored losslessly as signed int64 in SQLite
-	ExifTakenAt           *time.Time
-	FileCreatedAt         *time.Time
-	FileModifiedAt        time.Time
-	ThumbPath             string
-	Status                MediaStatus
-	ScanError             string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	ID                     string
+	WorkspaceID            string
+	SourcePath             string
+	Filename               string
+	Extension              string
+	MediaType              MediaType
+	IsDestinationExisting  bool
+	SizeBytes              int64
+	Width                  *int
+	Height                 *int
+	DurationMs             *int
+	XXHash64               string
+	PHash64                *uint64 // Stored losslessly as signed int64 in SQLite
+	DHash64                *uint64 // Stored losslessly as signed int64 in SQLite
+	ExifTakenAt            *time.Time
+	FileCreatedAt          *time.Time
+	FileModifiedAt         time.Time
+	ThumbPath              string
+	Status                 MediaStatus
+	ScanError              string
+	SkipOnApply            bool
+	DuplicateOfMediaID     *string
+	DuplicateOfFilename    string
+	DuplicateSimilarityPct int
+	DuplicateGroupType     string
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 // MediaFilter narrows ListMediaItems queries.

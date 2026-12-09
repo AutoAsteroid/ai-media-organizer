@@ -182,6 +182,12 @@ func TestDuplicateGroups(t *testing.T) {
 	if err != nil || len(groups) != 1 || len(groups[0].Members) != 2 {
 		t.Fatalf("unexpected duplicate groups: %+v err=%v", groups, err)
 	}
+	if err := r.SetDuplicateMemberDecision(ctx, "g1", "d1", db.DecisionQuarantine); err != nil {
+		t.Fatalf("designated keeper should remain directly toggleable: %v", err)
+	}
+	if err := r.SetDuplicateMemberDecision(ctx, "g1", "d1", db.DecisionKeep); err != nil {
+		t.Fatalf("restore designated keeper: %v", err)
+	}
 
 	if err := r.SetDuplicateMemberDecision(ctx, "g1", "d2", db.DecisionKeep); err != nil {
 		t.Fatalf("SetDuplicateMemberDecision: %v", err)
@@ -192,5 +198,41 @@ func TestDuplicateGroups(t *testing.T) {
 	unresolved, err := r.ListDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, true)
 	if err != nil || len(unresolved) != 0 {
 		t.Fatalf("expected 0 unresolved groups, got %d err=%v", len(unresolved), err)
+	}
+	if err := r.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, []db.DuplicateGroupInput{{
+		Group:   db.DuplicateGroup{ID: "g2", SignatureKey: "samehash", KeeperMediaID: &keeper},
+		Members: []db.DuplicateMember{{MediaID: "d1", Decision: db.DecisionKeep}, {MediaID: "d2", Decision: db.DecisionUndecided}},
+	}}); err != nil {
+		t.Fatalf("replace duplicate group preserving multiple keepers: %v", err)
+	}
+	groups, err = r.ListDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, false)
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("reloaded duplicate groups: %+v err=%v", groups, err)
+	}
+	for _, member := range groups[0].Members {
+		if member.Decision != db.DecisionKeep {
+			t.Fatalf("KEEP decision must persist across rescans; member=%+v", member)
+		}
+	}
+
+	selfID := "d3"
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{{
+		ID: selfID, WorkspaceID: ws.ID, SourcePath: "/src/3.jpg", Filename: "3.jpg", Extension: ".jpg",
+		MediaType: db.MediaTypeImage, SizeBytes: 500, XXHash64: "samehash", FileModifiedAt: now,
+		DuplicateOfMediaID: &selfID,
+	}}); err != nil {
+		t.Fatalf("insert self-linked item: %v", err)
+	}
+	if err := r.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, nil); err != nil {
+		t.Fatalf("clear prior group before self-link check: %v", err)
+	}
+	if err := r.ReplaceDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, []db.DuplicateGroupInput{{
+		Group:   db.DuplicateGroup{ID: "g3", SignatureKey: "samehash", KeeperMediaID: &selfID},
+		Members: []db.DuplicateMember{{MediaID: selfID, Decision: db.DecisionKeep}, {MediaID: "d1", Decision: db.DecisionUndecided}},
+	}}); err != nil {
+		t.Fatalf("insert group with self-linked member: %v", err)
+	}
+	if err := r.SetDuplicateMemberDecision(ctx, "g3", selfID, db.DecisionQuarantine); err == nil {
+		t.Fatal("expected a self-linked item to be protected from triage")
 	}
 }
