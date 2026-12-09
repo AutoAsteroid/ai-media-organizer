@@ -24,6 +24,7 @@ import type {
   UndoSummary,
   WorkspaceDTO,
   WorkspaceViewDTO,
+  TimelineClusterDTO,
 } from "../types/api";
 
 interface WailsServiceBinding {
@@ -74,6 +75,9 @@ interface WailsServiceBinding {
   GetSearchSuggestions(workspaceID: string): Promise<string[]>;
   PreviewBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<BatchRenamePreview>;
   ApplyBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<BatchResult>;
+  GetTimeline(workspaceID: string, gapHours: number, includeResolved: boolean): Promise<TimelineClusterDTO[]>;
+  RenameTimelineCluster(workspaceID: string, clusterID: string, title: string): Promise<void>;
+  AssignTimelineCluster(workspaceID: string, mediaIDs: string[], folderID: string, newFolderName: string): Promise<WorkspaceViewDTO>;
 }
 
 declare global {

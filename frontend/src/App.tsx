@@ -36,6 +36,7 @@ import { DuplicatesTab } from "./components/DuplicatesTab";
 import { OrganizerSplitPane } from "./components/OrganizerSplitPane";
 import { SemanticSearchTab, type FindSimilarTrigger } from "./components/SemanticSearchTab";
 import { SmartRenamerTab } from "./components/SmartRenamerTab";
+import { TimelineTab } from "./components/TimelineTab";
 import { DryRunAndHistoryModal } from "./components/DryRunAndHistoryModal";
 
 export default function App() {
@@ -44,7 +45,7 @@ export default function App() {
   const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
   const [view, setView] = useState<WorkspaceViewDTO | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDTO[]>([]);
-  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates" | "search" | "renamer">("organizer");
+  const [activeTab, setActiveTab] = useState<"organizer" | "duplicates" | "search" | "renamer" | "timeline">("organizer");
   const [similarTrigger, setSimilarTrigger] = useState<FindSimilarTrigger | null>(null);
 
   const [showNewWS, setShowNewWS] = useState(false);
@@ -604,6 +605,10 @@ export default function App() {
           >
             <PenLine className="h-3.5 w-3.5" /> Smart Renamer
           </button>
+          <button
+            onClick={() => setActiveTab("timeline")}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ${activeTab === "timeline" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"}`}
+          >Timeline &amp; Trips</button>
         </div>
       )}
 
@@ -644,6 +649,8 @@ export default function App() {
             onEnsureEmbeddings={ensureEmbeddingsReady}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
           />
+        ) : activeTab === "timeline" ? (
+          <TimelineTab workspace={activeWS} folders={view?.folders || []} onRefresh={() => void refreshWorkspaceData(activeWS.id)} />
         ) : activeTab === "search" ? (
           <SemanticSearchTab
             workspace={activeWS}

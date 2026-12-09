@@ -1,0 +1,289 @@
+package app
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/rwcarlsen/goexif/exif"
+)
+
+var tripPrompts = []string{"Beach & Ocean Vacation", "Mountain Hiking & Nature", "City Sightseeing & Architecture", "Family & Friends Gathering", "Dining & Food", "Concert & Nightlife", "Sports & Outdoors", "Pets & Animals", "Documents & Screenshots"}
+
+// BuildTimelineClusters deterministically groups dated media by time gap; undated media is kept separate.
+func BuildTimelineClusters(items []TimelineItemDTO, gap time.Duration) [][]TimelineItemDTO {
+	if gap <= 0 {
+		gap = 8 * time.Hour
+	}
+	copyItems := append([]TimelineItemDTO(nil), items...)
+	sort.SliceStable(copyItems, func(i, j int) bool { return copyItems[i].DateISO < copyItems[j].DateISO })
+	var groups [][]TimelineItemDTO
+	var dated []TimelineItemDTO
+	var undated []TimelineItemDTO
+	for _, it := range copyItems {
+		if !it.ReliableDate {
+			undated = append(undated, it)
+		} else {
+			dated = append(dated, it)
+		}
+	}
+	var group []TimelineItemDTO
+	var prev time.Time
+	for _, it := range dated {
+		t, err := time.Parse(time.RFC3339, it.DateISO)
+		if err != nil {
+			undated = append(undated, it)
+			continue
+		}
+		if len(group) > 0 && (t.Sub(prev) > gap || timelineGPSDistance(group[len(group)-1], it) > 50) {
+			groups = append(groups, group)
+			group = nil
+		}
+		group = append(group, it)
+		prev = t
+	}
+	if len(group) > 0 {
+		groups = append(groups, group)
+	}
+	if len(undated) > 0 {
+		groups = append(groups, undated)
+	}
+	return groups
+}
+
+func filterTimelineItems(items []TimelineItemDTO, includeResolved bool) []TimelineItemDTO {
+	if includeResolved {
+		return items
+	}
+	out := make([]TimelineItemDTO, 0, len(items))
+	for _, item := range items {
+		if !item.Triaged {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func timelineGPSDistance(a, b TimelineItemDTO) float64 {
+	if a.Latitude == nil || a.Longitude == nil || b.Latitude == nil || b.Longitude == nil {
+		return 0
+	}
+	const earth = 6371.0
+	rad := math.Pi / 180
+	dLat := (*b.Latitude - *a.Latitude) * rad
+	dLon := (*b.Longitude - *a.Longitude) * rad
+	x := math.Sin(dLat/2)*math.Sin(dLat/2) + math.Cos(*a.Latitude*rad)*math.Cos(*b.Latitude*rad)*math.Sin(dLon/2)*math.Sin(dLon/2)
+	return earth * 2 * math.Atan2(math.Sqrt(x), math.Sqrt(1-x))
+}
+
+func (s *Service) GetTimeline(workspaceID string, gapHours int, includeResolved bool) ([]TimelineClusterDTO, error) {
+	ctx := s.bgCtx()
+	if gapHours != 4 && gapHours != 8 && gapHours != 24 {
+		gapHours = 8
+	}
+	if _, err := s.repo.GetWorkspace(ctx, workspaceID); err != nil {
+		return nil, err
+	}
+	falseValue := false
+	items, err := s.repo.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: workspaceID, Status: db.MediaStatusActive, IsDestinationExisting: &falseValue})
+	if err != nil {
+		return nil, err
+	}
+	assigns, err := s.repo.ListAssignments(ctx, db.AssignmentFilter{WorkspaceID: workspaceID})
+	if err != nil {
+		return nil, err
+	}
+	assigned := map[string]bool{}
+	triaged := map[string]bool{}
+	for _, a := range assigns {
+		if a.FolderID != nil {
+			f, e := s.repo.GetFolder(ctx, *a.FolderID)
+			if e == nil {
+				if !f.IsSystem {
+					assigned[a.MediaID] = true
+				}
+				if f.Name == "Quarantined" || f.Name == "Skipped" {
+					triaged[a.MediaID] = true
+				}
+			}
+		}
+	}
+	if includeResolved {
+		q, qe := s.repo.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: workspaceID, Status: db.MediaStatusQuarantined})
+		if qe != nil {
+			return nil, qe
+		}
+		items = append(items, q...)
+	}
+	embs, err := s.repo.ListWorkspaceEmbeddings(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	vectors := map[string][]float32{}
+	for _, e := range embs {
+		vectors[e.MediaID] = e.Vector
+	}
+	groups := make([]TimelineItemDTO, 0, len(items))
+	for _, it := range items {
+		isTriaged := it.SkipOnApply || triaged[it.ID] || it.Status == db.MediaStatusQuarantined
+		w, h, _ := mediaDimensionsAndDate(it)
+		d := ""
+		reliable := it.ExifTakenAt != nil
+		if reliable {
+			d = it.ExifTakenAt.Format(time.RFC3339)
+		} else if !it.FileModifiedAt.IsZero() {
+			d = it.FileModifiedAt.Format(time.RFC3339)
+		}
+		x := mediaToOrganizerDTO(workspaceID, it, "", "", "", 0, 0, false, false, len(vectors[it.ID]) > 0)
+		x.Width = w
+		x.Height = h
+		x.DateISO = d
+		lat, lon := readTimelineGPS(it.SourcePath)
+		groups = append(groups, TimelineItemDTO{OrganizerItemDTO: x, Assigned: assigned[it.ID], ReliableDate: reliable, Triaged: isTriaged, Latitude: lat, Longitude: lon})
+	}
+	groups = filterTimelineItems(groups, includeResolved)
+	parts := BuildTimelineClusters(groups, time.Duration(gapHours)*time.Hour)
+	var labels [][]float32
+	if s.embedder != nil {
+		labels, _ = s.embedder.EmbedTexts(ctx, tripPrompts)
+	}
+	out := make([]TimelineClusterDTO, 0, len(parts))
+	for _, part := range parts {
+		dated := len(part) > 0 && part[0].ReliableDate
+		var start, end time.Time
+		if dated {
+			start, _ = time.Parse(time.RFC3339, part[0].DateISO)
+			end = start
+			for _, v := range part {
+				t, e := time.Parse(time.RFC3339, v.DateISO)
+				if e == nil {
+					if t.Before(start) {
+						start = t
+					}
+					if t.After(end) {
+						end = t
+					}
+				}
+			}
+		}
+		centroid := []float32(nil)
+		count := 0
+		for _, v := range part {
+			vec := vectors[v.MediaID]
+			if len(vec) == 0 {
+				continue
+			}
+			if centroid == nil {
+				centroid = make([]float32, len(vec))
+			}
+			if len(vec) != len(centroid) {
+				continue
+			}
+			for j, x := range vec {
+				centroid[j] += x
+			}
+			count++
+		}
+		label := "Media Event"
+		confidence := 0.0
+		if count > 0 {
+			norm := float32(0)
+			for _, x := range centroid {
+				norm += x * x
+			}
+			norm = float32(math.Sqrt(float64(norm)))
+			if norm > 0 {
+				for j := range centroid {
+					centroid[j] /= norm
+				}
+			}
+			label, confidence = matchTimelineLabel(centroid, tripPrompts, labels)
+		}
+		title := fmt.Sprintf("Undated / File-Date Fallback · %s (%d items)", label, len(part))
+		if dated {
+			title = fmt.Sprintf("%s · %s (%d items)", dateSpan(start, end), label, len(part))
+		}
+		clusterID := part[0].MediaID
+		var saved string
+		if e := s.store.SQL().QueryRowContext(ctx, "SELECT title FROM timeline_cluster_labels WHERE workspace_id=? AND cluster_id=?", workspaceID, clusterID).Scan(&saved); e == nil && strings.TrimSpace(saved) != "" {
+			title = saved
+		}
+		out = append(out, TimelineClusterDTO{ID: clusterID, Title: title, StartISO: start.Format(time.RFC3339), EndISO: end.Format(time.RFC3339), Undated: !dated, Items: part, Label: label, Confidence: confidence})
+	}
+	return out, nil
+}
+
+func matchTimelineLabel(centroid []float32, prompts []string, vectors [][]float32) (string, float64) {
+	label, best := "Media Event", 0.0
+	for i, v := range vectors {
+		if i >= len(prompts) || len(v) != len(centroid) {
+			continue
+		}
+		score := ai.CosineSimilarity(centroid, v)
+		if score > best {
+			best, label = score, prompts[i]
+		}
+	}
+	return label, best
+}
+
+func dateSpan(a, b time.Time) string {
+	if a.IsZero() {
+		return "Undated"
+	}
+	if a.Format("2006-01-02") == b.Format("2006-01-02") {
+		return a.Format("Jan 2, 2006")
+	}
+	if a.Year() == b.Year() {
+		return a.Format("Jan 2") + "–" + b.Format("Jan 2, 2006")
+	}
+	return a.Format("Jan 2, 2006") + "–" + b.Format("Jan 2, 2006")
+}
+
+func readTimelineGPS(path string) (*float64, *float64) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	x, e := exif.Decode(f)
+	if e != nil {
+		return nil, nil
+	}
+	lat, lon, e := x.LatLong()
+	if e != nil {
+		return nil, nil
+	}
+	return &lat, &lon
+}
+
+func (s *Service) RenameTimelineCluster(workspaceID, clusterID, title string) error {
+	if _, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID); err != nil {
+		return err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return fmt.Errorf("timeline: title cannot be empty")
+	}
+	_, err := s.store.SQL().ExecContext(s.bgCtx(), `INSERT INTO timeline_cluster_labels(workspace_id,cluster_id,title,updated_at) VALUES(?,?,?,?) ON CONFLICT(workspace_id,cluster_id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at`, workspaceID, clusterID, title, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *Service) AssignTimelineCluster(workspaceID string, mediaIDs []string, folderID string, newFolderName string) (WorkspaceViewDTO, error) {
+	if strings.TrimSpace(newFolderName) != "" {
+		f, err := s.CreateFolder(workspaceID, "", newFolderName, "Created from a Timeline & Trips event")
+		if err != nil {
+			return WorkspaceViewDTO{}, err
+		}
+		folderID = f.ID
+	}
+	if folderID == "" {
+		return WorkspaceViewDTO{}, fmt.Errorf("timeline: destination folder is required")
+	}
+	return s.AssignManualBatch(workspaceID, mediaIDs, folderID)
+}

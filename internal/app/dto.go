@@ -173,6 +173,25 @@ type WorkspaceViewDTO struct {
 	TotalItems int                `json:"total_items"`
 }
 
+type TimelineItemDTO struct {
+	OrganizerItemDTO
+	Assigned     bool     `json:"assigned"`
+	ReliableDate bool     `json:"reliable_date"`
+	Triaged      bool     `json:"triaged"`
+	Latitude     *float64 `json:"latitude,omitempty"`
+	Longitude    *float64 `json:"longitude,omitempty"`
+}
+type TimelineClusterDTO struct {
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	StartISO   string            `json:"start_iso"`
+	EndISO     string            `json:"end_iso"`
+	Undated    bool              `json:"undated"`
+	Items      []TimelineItemDTO `json:"items"`
+	Label      string            `json:"label"`
+	Confidence float64           `json:"confidence"`
+}
+
 // OllamaStatusDTO reports auto-detected local Ollama vision availability.
 type OllamaStatusDTO struct {
 	Available bool   `json:"available"`
