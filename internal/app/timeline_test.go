@@ -32,6 +32,17 @@ func TestMatchTimelineLabelUsesClosestCentroid(t *testing.T) {
 	}
 }
 
+func TestTimelineLocationAndUnavailableLabel(t *testing.T) {
+	lat, lon := 37.8199, -122.4783
+	if got := timelineClusterPlace([]TimelineItemDTO{{Latitude: &lat, Longitude: &lon}}); got != "37.8199, -122.4783" {
+		t.Fatalf("expected original GPS coordinates, got %q", got)
+	}
+	label, score := matchTimelineLabel([]float32{1, 0}, tripPrompts, nil)
+	if label != "" || score != 0 {
+		t.Fatalf("missing model vectors should not create a fake label: %q %.2f", label, score)
+	}
+}
+
 func TestFilterTimelineItemsExcludesQuarantinedAndSkippedByDefault(t *testing.T) {
 	items := []TimelineItemDTO{{OrganizerItemDTO: OrganizerItemDTO{MediaID: "normal"}}, {OrganizerItemDTO: OrganizerItemDTO{MediaID: "skip"}, Triaged: true}, {OrganizerItemDTO: OrganizerItemDTO{MediaID: "quarantine"}, Triaged: true}}
 	if got := filterTimelineItems(items, false); len(got) != 1 || got[0].MediaID != "normal" {

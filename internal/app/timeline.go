@@ -13,7 +13,10 @@ import (
 	"github.com/rwcarlsen/goexif/exif"
 )
 
-var tripPrompts = []string{"Beach & Ocean Vacation", "Mountain Hiking & Nature", "City Sightseeing & Architecture", "Family & Friends Gathering", "Dining & Food", "Concert & Nightlife", "Sports & Outdoors", "Pets & Animals", "Documents & Screenshots"}
+var tripPrompts = []string{
+	"Golden Gate Bridge in San Francisco", "Eiffel Tower in Paris", "Statue of Liberty in New York", "Colosseum in Rome", "Taj Mahal in Agra", "Grand Canyon National Park", "Yosemite National Park", "Disneyland theme park", "Niagara Falls", "Mount Fuji in Japan",
+	"Beach and ocean vacation", "Mountain hiking and nature", "City sightseeing and architecture", "Family and friends gathering", "Restaurant dining and food", "Concert and live music", "Nightlife and dancing", "Sports game and stadium", "Camping and outdoors", "Pets and animals", "Museum and art gallery", "Historic monument and ruins", "Snow skiing and winter sports", "Road trip and scenic drive", "Wedding celebration", "Birthday party", "Garden and flowers", "Farm and countryside", "Documents and screenshots",
+}
 
 // BuildTimelineClusters deterministically groups dated media by time gap; undated media is kept separate.
 func BuildTimelineClusters(items []TimelineItemDTO, gap time.Duration) [][]TimelineItemDTO {
@@ -189,8 +192,9 @@ func (s *Service) GetTimeline(workspaceID string, gapHours int, includeResolved 
 			}
 			count++
 		}
-		label := "Media Event"
+		label := ""
 		confidence := 0.0
+		labelAvailable := false
 		if count > 0 {
 			norm := float32(0)
 			for _, x := range centroid {
@@ -202,24 +206,34 @@ func (s *Service) GetTimeline(workspaceID string, gapHours int, includeResolved 
 					centroid[j] /= norm
 				}
 			}
-			label, confidence = matchTimelineLabel(centroid, tripPrompts, labels)
+			if len(labels) > 0 {
+				label, confidence = matchTimelineLabel(centroid, tripPrompts, labels)
+				labelAvailable = label != ""
+			}
 		}
-		title := fmt.Sprintf("Undated / File-Date Fallback · %s (%d items)", label, len(part))
+		place := timelineClusterPlace(part)
+		title := "Undated / File-Date Fallback"
 		if dated {
-			title = fmt.Sprintf("%s · %s (%d items)", dateSpan(start, end), label, len(part))
+			title = dateSpan(start, end)
+		}
+		if place != "" {
+			title += " · " + place
+		}
+		if label != "" {
+			title += " · " + label
 		}
 		clusterID := part[0].MediaID
 		var saved string
 		if e := s.store.SQL().QueryRowContext(ctx, "SELECT title FROM timeline_cluster_labels WHERE workspace_id=? AND cluster_id=?", workspaceID, clusterID).Scan(&saved); e == nil && strings.TrimSpace(saved) != "" {
 			title = saved
 		}
-		out = append(out, TimelineClusterDTO{ID: clusterID, Title: title, StartISO: start.Format(time.RFC3339), EndISO: end.Format(time.RFC3339), Undated: !dated, Items: part, Label: label, Confidence: confidence})
+		out = append(out, TimelineClusterDTO{ID: clusterID, Title: title, StartISO: start.Format(time.RFC3339), EndISO: end.Format(time.RFC3339), Undated: !dated, Items: part, Label: label, Confidence: confidence, LabelAvailable: labelAvailable, Place: place})
 	}
 	return out, nil
 }
 
 func matchTimelineLabel(centroid []float32, prompts []string, vectors [][]float32) (string, float64) {
-	label, best := "Media Event", 0.0
+	label, best := "", 0.0
 	for i, v := range vectors {
 		if i >= len(prompts) || len(v) != len(centroid) {
 			continue
@@ -230,6 +244,24 @@ func matchTimelineLabel(centroid []float32, prompts []string, vectors [][]float3
 		}
 	}
 	return label, best
+}
+
+func timelineClusterPlace(items []TimelineItemDTO) string {
+	var lat, lon float64
+	n := 0
+	for _, item := range items {
+		if item.Latitude != nil && item.Longitude != nil {
+			lat += *item.Latitude
+			lon += *item.Longitude
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	lat /= float64(n)
+	lon /= float64(n)
+	return fmt.Sprintf("%.4f, %.4f", lat, lon)
 }
 
 func dateSpan(a, b time.Time) string {

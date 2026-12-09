@@ -225,7 +225,7 @@ export interface WorkspaceViewDTO {
 }
 
 export interface TimelineItemDTO extends OrganizerItemDTO { assigned: boolean; reliable_date: boolean; latitude?: number; longitude?: number }
-export interface TimelineClusterDTO { id: string; title: string; start_iso: string; end_iso: string; undated: boolean; items: TimelineItemDTO[]; label: string; confidence: number }
+export interface TimelineClusterDTO { id: string; title: string; start_iso: string; end_iso: string; undated: boolean; items: TimelineItemDTO[]; label: string; confidence: number; label_available: boolean; place: string }
 
 export interface CollisionInfo {
   media_id: string;

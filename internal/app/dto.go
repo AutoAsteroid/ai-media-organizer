@@ -182,14 +182,16 @@ type TimelineItemDTO struct {
 	Longitude    *float64 `json:"longitude,omitempty"`
 }
 type TimelineClusterDTO struct {
-	ID         string            `json:"id"`
-	Title      string            `json:"title"`
-	StartISO   string            `json:"start_iso"`
-	EndISO     string            `json:"end_iso"`
-	Undated    bool              `json:"undated"`
-	Items      []TimelineItemDTO `json:"items"`
-	Label      string            `json:"label"`
-	Confidence float64           `json:"confidence"`
+	ID             string            `json:"id"`
+	Title          string            `json:"title"`
+	StartISO       string            `json:"start_iso"`
+	EndISO         string            `json:"end_iso"`
+	Undated        bool              `json:"undated"`
+	Items          []TimelineItemDTO `json:"items"`
+	Label          string            `json:"label"`
+	Confidence     float64           `json:"confidence"`
+	LabelAvailable bool              `json:"label_available"`
+	Place          string            `json:"place"`
 }
 
 // OllamaStatusDTO reports auto-detected local Ollama vision availability.

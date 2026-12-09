@@ -650,7 +650,7 @@ export default function App() {
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
           />
         ) : activeTab === "timeline" ? (
-          <TimelineTab workspace={activeWS} folders={view?.folders || []} onRefresh={() => void refreshWorkspaceData(activeWS.id)} />
+          <TimelineTab workspace={activeWS} folders={view?.folders || []} onRefresh={() => void refreshWorkspaceData(activeWS.id)} onEnsureEmbeddings={ensureEmbeddingsReady} />
         ) : activeTab === "search" ? (
           <SemanticSearchTab
             workspace={activeWS}
