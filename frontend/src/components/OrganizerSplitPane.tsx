@@ -440,7 +440,7 @@ export function OrganizerSplitPane({
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => gridScrollRef.current,
-    estimateSize: () => 256,
+    estimateSize: () => 232,
     overscan: 4,
   });
 
@@ -919,7 +919,6 @@ export function OrganizerSplitPane({
         <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/40 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {(["all", "rule", "ai", "manual", "review", "duplicate"] as const)
-              .filter((src) => src !== "duplicate" || (view.by_source["duplicate"] || 0) > 0 || sourceFilter === "duplicate")
               .map((src) => (
                 <button
                   key={src}
@@ -1315,6 +1314,9 @@ function MediaCard({
   onDragEnd: () => void;
 }) {
   const isDuplicate = item.source === "duplicate";
+  const hasDuplicateLineage = Boolean(
+    item.duplicate_of_filename && item.duplicate_of_media_id !== item.media_id,
+  );
   const canFindSimilar =
     Boolean(onFindSimilar) &&
     !isDuplicate &&
@@ -1330,11 +1332,11 @@ function MediaCard({
       }}
       onDragEnd={onDragEnd}
       title={isDuplicate ? "Click to preview quarantined duplicate" : "Click to preview full resolution, or drag onto a category folder"}
-      className={`group flex h-[242px] cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900 transition active:cursor-grabbing ${
+      className={`group flex h-[220px] cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900 transition active:cursor-grabbing ${
         selected ? "border-emerald-500 ring-1 ring-emerald-500/60" : "border-slate-800 hover:border-slate-600"
       }`}
     >
-      <div className="relative h-36 bg-slate-950">
+      <div className="relative h-32 bg-slate-950">
         {item.thumb_url ? (
           <img src={item.thumb_url} alt={item.filename} className="h-full w-full object-contain" loading="lazy" />
         ) : (
@@ -1353,8 +1355,13 @@ function MediaCard({
             {item.source}
           </span>
         )}
+        {(item.skip_on_apply || item.duplicate_decision === "quarantine") && (
+          <span className="absolute right-2 top-2 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+            {item.skip_on_apply ? "Skipped" : "Quarantined"}
+          </span>
+        )}
         {item.source === "ai" && (
-          <span className="absolute right-2 top-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+          <span className={`absolute right-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200 ${item.skip_on_apply || item.duplicate_decision === "quarantine" ? "top-8" : "top-2"}`}>
             {Math.round(item.confidence * 100)}%
           </span>
         )}
@@ -1403,16 +1410,27 @@ function MediaCard({
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col justify-between p-2.5 text-xs">
+      <div className="flex flex-1 flex-col justify-between p-2 text-[11px]">
         <div>
-          <p className="truncate font-medium text-white" title={item.filename}>
+          <a
+            href={item.media_url}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onPreview();
+            }}
+            className="block truncate font-medium text-white underline decoration-slate-500 underline-offset-2 hover:text-indigo-300 hover:decoration-indigo-300"
+            title={`Preview ${item.filename}`}
+          >
             {item.filename}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-indigo-300" title={item.proposed_rel_path}>
-            → {item.proposed_rel_path || "Unassigned"}
-          </p>
+          </a>
+          {isDuplicate && hasDuplicateLineage && (
+            <p className="mt-0.5 truncate text-[10px] text-slate-400" title={`Duplicate of ${item.duplicate_of_filename} (${item.duplicate_similarity_pct}%)`}>
+              Duplicate of {item.duplicate_of_filename} ({item.duplicate_similarity_pct}%)
+            </p>
+          )}
         </div>
-        <div className="flex items-center justify-between text-[10px] text-slate-500">
+        <div className="flex items-center justify-between text-[9px] text-slate-500">
           <span>{item.width && item.height ? `${item.width}×${item.height}` : item.media_type}</span>
           <span>{formatBytes(item.size_bytes)}</span>
         </div>
