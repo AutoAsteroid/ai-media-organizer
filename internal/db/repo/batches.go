@@ -149,10 +149,10 @@ func (r *Repo) AppendOperations(ctx context.Context, ops []db.OperationLog) erro
 	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
 		stmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO operations_log (
-				id, batch_id, workspace_id, media_id, seq_no, op_type, is_companion,
+				id, batch_id, workspace_id, media_id, seq_no, op_type, is_companion, is_output_relocation,
 				src_path, dst_path, expected_xxhash, collided_from_path,
 				status, error_message, created_at, undone_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return fmt.Errorf("repo: prepare insert operations_log: %w", err)
 		}
@@ -171,7 +171,7 @@ func (r *Repo) AppendOperations(ctx context.Context, ops []db.OperationLog) erro
 			}
 			if _, err := stmt.ExecContext(ctx,
 				op.ID, op.BatchID, op.WorkspaceID, nullStringFromPtr(op.MediaID),
-				op.SeqNo, string(op.OpType), boolToInt(op.IsCompanion),
+				op.SeqNo, string(op.OpType), boolToInt(op.IsCompanion), boolToInt(op.IsOutputRelocation),
 				op.SrcPath, op.DstPath, nullStringFromStr(op.ExpectedXXHash),
 				nullStringFromStr(op.CollidedFromPath), string(op.Status),
 				nullStringFromStr(op.ErrorMessage), formatTime(op.CreatedAt), formatTimePtr(op.UndoneAt),
@@ -191,7 +191,7 @@ func (r *Repo) ListBatchOperations(ctx context.Context, batchID string, reverse 
 		order = "DESC"
 	}
 	rows, err := r.sql.QueryContext(ctx, fmt.Sprintf(`
-		SELECT id, batch_id, workspace_id, media_id, seq_no, op_type, is_companion,
+		SELECT id, batch_id, workspace_id, media_id, seq_no, op_type, is_companion, is_output_relocation,
 		       src_path, dst_path, expected_xxhash, collided_from_path,
 		       status, error_message, created_at, undone_at
 		FROM operations_log
@@ -258,10 +258,10 @@ func scanOperationLog(r rowScanner) (db.OperationLog, error) {
 	var op db.OperationLog
 	var mediaID, expHash, collidedFrom, errMsg, undoneAt sql.NullString
 	var opType, status, createdStr string
-	var isComp int
+	var isComp, isOutputRelocation int
 
 	err := r.Scan(
-		&op.ID, &op.BatchID, &op.WorkspaceID, &mediaID, &op.SeqNo, &opType, &isComp,
+		&op.ID, &op.BatchID, &op.WorkspaceID, &mediaID, &op.SeqNo, &opType, &isComp, &isOutputRelocation,
 		&op.SrcPath, &op.DstPath, &expHash, &collidedFrom,
 		&status, &errMsg, &createdStr, &undoneAt,
 	)
@@ -274,6 +274,7 @@ func scanOperationLog(r rowScanner) (db.OperationLog, error) {
 	}
 	op.OpType = db.OpType(opType)
 	op.IsCompanion = isComp != 0
+	op.IsOutputRelocation = isOutputRelocation != 0
 	op.ExpectedXXHash = expHash.String
 	op.CollidedFromPath = collidedFrom.String
 	op.Status = db.OpStatus(status)

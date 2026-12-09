@@ -184,6 +184,148 @@ func TestExecuteApplyMoveCopyCompanionsAndUndo(t *testing.T) {
 	}
 }
 
+func TestCopyApplyRenameRelocatesTrackedOutputAndUndoRestoresBothSteps(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "source")
+	dstDir := filepath.Join(root, "output")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(srcDir, "original.jpg")
+	sourceSidecar := filepath.Join(srcDir, "original.xmp")
+	if err := os.WriteFile(source, []byte("camera-original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourceSidecar, []byte("metadata"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := scanner.ComputeXXHash64(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("TrackedCopy", []string{srcDir}, dstDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Photos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{{
+		ID: "tracked-copy", WorkspaceID: ws.ID, SourcePath: source, Filename: "original.jpg",
+		Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: int64(len("camera-original")),
+		XXHash64: hash, FileModifiedAt: time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	assignment := db.Assignment{
+		MediaID: "tracked-copy", WorkspaceID: ws.ID, FolderID: &folder.ID,
+		Source: db.SourceManual, ProposedRelPath: "Photos/original.jpg",
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{assignment}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	firstPlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	if err != nil || firstPlan.CopyCount != 1 {
+		t.Fatalf("first PlanApply: plan=%+v err=%v", firstPlan, err)
+	}
+	first, err := fsops.ExecuteApply(ctx, r, firstPlan, nil)
+	if err != nil || first.Failed != 0 {
+		t.Fatalf("first ExecuteApply: result=%+v err=%v", first, err)
+	}
+	firstOutput := filepath.Join(dstDir, "Photos", "original.jpg")
+	firstSidecar := filepath.Join(dstDir, "Photos", "original.xmp")
+	stored, err := r.GetAssignment(ctx, "tracked-copy")
+	if err != nil || stored.AppliedOutputPath != firstOutput {
+		t.Fatalf("first applied output path = %q, want %q (err=%v)", stored.AppliedOutputPath, firstOutput, err)
+	}
+	if _, err := os.Stat(firstSidecar); err != nil {
+		t.Fatalf("first copied sidecar missing: %v", err)
+	}
+
+	assignment.ProposedRelPath = "Photos/renamed.jpg"
+	if err := r.UpsertAssignments(ctx, []db.Assignment{assignment}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetMediaTargetFilename(ctx, "tracked-copy", "renamed.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	secondPlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	if err != nil || len(secondPlan.Operations) != 1 {
+		t.Fatalf("second PlanApply: plan=%+v err=%v", secondPlan, err)
+	}
+	planned := secondPlan.Operations[0]
+	secondOutput := filepath.Join(dstDir, "Photos", "renamed.jpg")
+	if planned.OpType != db.OpMove || !planned.IsOutputRelocation || planned.SrcPath != firstOutput || planned.DstPath != secondOutput {
+		t.Fatalf("expected output relocation %q -> %q, got %+v", firstOutput, secondOutput, planned)
+	}
+	if len(planned.Companions) != 1 || planned.Companions[0].SrcPath != firstSidecar {
+		t.Fatalf("expected sidecar to move from prior output path, got %+v", planned.Companions)
+	}
+	second, err := fsops.ExecuteApply(ctx, r, secondPlan, nil)
+	if err != nil || second.Failed != 0 || second.Batch.ApplyMode != string(db.ApplyModeCopy) {
+		t.Fatalf("second ExecuteApply: result=%+v err=%v", second, err)
+	}
+	if _, err := os.Stat(firstOutput); !os.IsNotExist(err) {
+		t.Fatalf("old output remained after relocation: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "Photos", "renamed.xmp")); err != nil {
+		t.Fatalf("renamed sidecar missing: %v", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("Copy mode changed original source: %v", err)
+	}
+	logs, err := r.ListBatchOperations(ctx, second.Batch.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawRelocation bool
+	for _, log := range logs {
+		if log.MediaID != nil && *log.MediaID == "tracked-copy" && !log.IsCompanion {
+			sawRelocation = log.OpType == db.OpMove && log.SrcPath == firstOutput && log.IsOutputRelocation
+		}
+	}
+	if !sawRelocation {
+		t.Fatalf("operations_log did not retain actual prior output source: %+v", logs)
+	}
+
+	undoSecond, err := fsops.UndoBatch(ctx, r, second.Batch.ID, nil)
+	if err != nil || undoSecond.Status != db.BatchStatusUndone {
+		t.Fatalf("undo second Apply: summary=%+v err=%v", undoSecond, err)
+	}
+	stored, err = r.GetAssignment(ctx, "tracked-copy")
+	if err != nil || stored.AppliedOutputPath != firstOutput {
+		t.Fatalf("Undo did not restore tracked output path %q: assignment=%+v err=%v", firstOutput, stored, err)
+	}
+	if _, err := os.Stat(firstOutput); err != nil {
+		t.Fatalf("Undo did not restore first output file: %v", err)
+	}
+
+	undoFirst, err := fsops.UndoBatch(ctx, r, first.Batch.ID, nil)
+	if err != nil || undoFirst.Status != db.BatchStatusUndone {
+		t.Fatalf("undo first Apply: summary=%+v err=%v", undoFirst, err)
+	}
+	stored, err = r.GetAssignment(ctx, "tracked-copy")
+	if err != nil || stored.AppliedOutputPath != "" {
+		t.Fatalf("Undo did not clear tracked output path: assignment=%+v err=%v", stored, err)
+	}
+	if _, err := os.Stat(firstOutput); !os.IsNotExist(err) {
+		t.Fatalf("first output remains after undoing both batches: err=%v", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("source missing after both undos: %v", err)
+	}
+}
+
 func TestExecuteApplyStagesInPlaceRenameSwapWithSidecarsAndUndo(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.OpenMemory()

@@ -426,7 +426,7 @@ func (r *Repo) UpsertAssignments(ctx context.Context, items []db.Assignment, res
 func (r *Repo) GetAssignment(ctx context.Context, mediaID string) (db.Assignment, error) {
 	row := r.sql.QueryRowContext(ctx, `
 		SELECT media_id, workspace_id, folder_id, source, confidence, margin,
-		       matched_rule_id, is_seed, is_locked, proposed_rel_path, updated_at
+		       matched_rule_id, is_seed, is_locked, proposed_rel_path, applied_output_path, updated_at
 		FROM assignments WHERE media_id = ?`, mediaID)
 	return scanAssignment(row)
 }
@@ -454,7 +454,7 @@ func (r *Repo) ListAssignments(ctx context.Context, filter db.AssignmentFilter) 
 
 	query := `
 		SELECT media_id, workspace_id, folder_id, source, confidence, margin,
-		       matched_rule_id, is_seed, is_locked, proposed_rel_path, updated_at
+		       matched_rule_id, is_seed, is_locked, proposed_rel_path, applied_output_path, updated_at
 		FROM assignments`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -600,13 +600,13 @@ func scanRule(r rowScanner) (db.FolderRule, error) {
 
 func scanAssignment(r rowScanner) (db.Assignment, error) {
 	var a db.Assignment
-	var folderID, ruleID, relPath sql.NullString
+	var folderID, ruleID, relPath, appliedOutputPath sql.NullString
 	var source, updatedStr string
 	var isSeed, isLocked int
 
 	err := r.Scan(
 		&a.MediaID, &a.WorkspaceID, &folderID, &source, &a.Confidence, &a.Margin,
-		&ruleID, &isSeed, &isLocked, &relPath, &updatedStr,
+		&ruleID, &isSeed, &isLocked, &relPath, &appliedOutputPath, &updatedStr,
 	)
 	if err != nil {
 		return db.Assignment{}, mapErrNotFound(err)
@@ -623,8 +623,30 @@ func scanAssignment(r rowScanner) (db.Assignment, error) {
 	a.IsSeed = isSeed != 0
 	a.IsLocked = isLocked != 0
 	a.ProposedRelPath = relPath.String
+	a.AppliedOutputPath = appliedOutputPath.String
 	if a.UpdatedAt, err = parseTime(updatedStr); err != nil {
 		return db.Assignment{}, fmt.Errorf("repo: parse assignment updated_at: %w", err)
 	}
 	return a, nil
+}
+
+// SetAssignmentAppliedOutputPath tracks the current Copy-mode output for an item.
+func (r *Repo) SetAssignmentAppliedOutputPath(ctx context.Context, mediaID, outputPath string) error {
+	res, err := r.sql.ExecContext(ctx, `UPDATE assignments SET applied_output_path = ?, updated_at = ? WHERE media_id = ?`,
+		nullStringFromStr(outputPath), formatTime(time.Now().UTC()), mediaID)
+	if err != nil {
+		return fmt.Errorf("repo: update assignment applied output path: %w", err)
+	}
+	return requireOneRow(res)
+}
+
+// ClearAssignmentAppliedOutputPath clears the tracked output only when it still
+// points at the path being undone, preserving any later Apply state.
+func (r *Repo) ClearAssignmentAppliedOutputPath(ctx context.Context, mediaID, expectedPath string) error {
+	_, err := r.sql.ExecContext(ctx, `UPDATE assignments SET applied_output_path = NULL, updated_at = ? WHERE media_id = ? AND applied_output_path = ?`,
+		formatTime(time.Now().UTC()), mediaID, expectedPath)
+	if err != nil {
+		return fmt.Errorf("repo: clear assignment applied output path: %w", err)
+	}
+	return nil
 }

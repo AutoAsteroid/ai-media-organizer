@@ -53,8 +53,8 @@ func TestOpenFileMigrationsAndPragmas(t *testing.T) {
 	if err := store2.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if count != 7 {
-		t.Fatalf("expected 7 applied migrations, got %d", count)
+	if count != 8 {
+		t.Fatalf("expected 8 applied migrations, got %d", count)
 	}
 }
 

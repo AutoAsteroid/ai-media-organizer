@@ -58,7 +58,14 @@ func ExecuteApply(
 	progressFn func(ExecProgress),
 ) (BatchResult, error) {
 	batchApplyMode := string(plan.Mode)
-	if plan.MoveCount > 0 && plan.CopyCount == 0 {
+	hasOutputRelocation := false
+	for _, op := range plan.Operations {
+		if op.IsOutputRelocation {
+			hasOutputRelocation = true
+			break
+		}
+	}
+	if plan.MoveCount > 0 && plan.CopyCount == 0 && !hasOutputRelocation {
 		batchApplyMode = string(db.ApplyModeMove)
 	} else if batchApplyMode == "" {
 		batchApplyMode = string(db.ApplyModeCopy)
@@ -133,7 +140,7 @@ func executePlannedOps(
 	}
 	stagedSources := make(map[string]string)
 	stagedMediaIDs := make(map[string]string)
-	stageSources := func(srcPath, expectedHash, mediaID string) error {
+	stageSources := func(srcPath, expectedHash, mediaID string, relocateMedia bool) error {
 		if _, ok := targets[canonicalPathKey(srcPath)]; !ok {
 			return nil
 		}
@@ -145,7 +152,7 @@ func executePlannedOps(
 			return err
 		}
 		stagedSources[srcPath] = tmpPath
-		if mediaID != "" {
+		if mediaID != "" && relocateMedia {
 			stagedMediaIDs[srcPath] = mediaID
 			if err := r.RelocateMovedMedia(ctx, mediaID, tmpPath, false); err != nil {
 				_ = moveFilePreserveMtime(tmpPath, srcPath, expectedHash)
@@ -175,7 +182,7 @@ func executePlannedOps(
 		if op.OpType == db.OpCopy {
 			continue
 		}
-		if err := stageSources(op.SrcPath, op.ExpectedXXHash, op.MediaID); err != nil {
+		if err := stageSources(op.SrcPath, op.ExpectedXXHash, op.MediaID, !op.IsOutputRelocation); err != nil {
 			restoreStagedSources()
 			res.Failed++
 			res.Errors = append(res.Errors, OpError{Path: op.SrcPath, Error: err.Error()})
@@ -183,7 +190,7 @@ func executePlannedOps(
 			return BatchResult{}, fmt.Errorf("fsops: stage source for apply: %w", err)
 		}
 		for _, companion := range op.Companions {
-			if err := stageSources(companion.SrcPath, "", ""); err != nil {
+			if err := stageSources(companion.SrcPath, "", "", false); err != nil {
 				restoreStagedSources()
 				res.Failed++
 				res.Errors = append(res.Errors, OpError{Path: companion.SrcPath, Error: err.Error()})
@@ -224,18 +231,19 @@ func executePlannedOps(
 		seq++
 		mid := op.MediaID
 		logEntry := db.OperationLog{
-			ID:               db.NewID(),
-			BatchID:          batch.ID,
-			WorkspaceID:      workspaceID,
-			MediaID:          &mid,
-			SeqNo:            seq,
-			OpType:           fileOpType,
-			IsCompanion:      false,
-			SrcPath:          op.SrcPath,
-			DstPath:          op.DstPath,
-			ExpectedXXHash:   hash,
-			CollidedFromPath: op.CollidedFromPath,
-			CreatedAt:        now,
+			ID:                 db.NewID(),
+			BatchID:            batch.ID,
+			WorkspaceID:        workspaceID,
+			MediaID:            &mid,
+			SeqNo:              seq,
+			OpType:             fileOpType,
+			IsCompanion:        false,
+			IsOutputRelocation: op.IsOutputRelocation,
+			SrcPath:            op.SrcPath,
+			DstPath:            op.DstPath,
+			ExpectedXXHash:     hash,
+			CollidedFromPath:   op.CollidedFromPath,
+			CreatedAt:          now,
 		}
 		if opErr != nil {
 			logEntry.Status = db.OpStatusFailed
@@ -254,13 +262,21 @@ func executePlannedOps(
 
 		if batchType == db.BatchTypeQuarantine {
 			_ = r.RelocateMediaWithStatus(ctx, op.MediaID, op.DstPath, false, db.MediaStatusQuarantined)
-		} else if batchType == db.BatchTypeApply && fileOpType == db.OpMove {
+		} else if batchType == db.BatchTypeApply && fileOpType == db.OpMove && !op.IsOutputRelocation {
 			// Update moved item's path and mark it as destination-existing so it
 			// leaves the pending Apply queue while staying indexed for dedup & Undo.
 			_ = r.RelocateMovedMedia(ctx, op.MediaID, op.DstPath, true)
 			if op.IsRename {
 				_ = r.SetMediaTargetFilename(ctx, op.MediaID, filepath.Base(op.DstPath))
 				updateAssignmentFilename(ctx, r, op.MediaID, filepath.Base(op.DstPath))
+			}
+		}
+		if batchType == db.BatchTypeApply && !logEntry.IsCompanion {
+			if fileOpType == db.OpCopy || op.IsOutputRelocation {
+				if err := r.SetAssignmentAppliedOutputPath(ctx, op.MediaID, op.DstPath); err != nil {
+					res.Errors = append(res.Errors, OpError{Path: op.DstPath, Error: err.Error()})
+					res.Failed++
+				}
 			}
 		}
 

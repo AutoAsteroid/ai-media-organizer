@@ -49,17 +49,18 @@ type PlannedCompanion struct {
 
 // PlannedOp represents a single media file operation computed by PlanApply.
 type PlannedOp struct {
-	MediaID          string             `json:"media_id"`
-	OpType           db.OpType          `json:"op_type,omitempty"`
-	IsRename         bool               `json:"is_rename"`
-	SrcPath          string             `json:"src_path"`
-	DstPath          string             `json:"dst_path"`
-	RelFolder        string             `json:"rel_folder"`
-	SizeBytes        int64              `json:"size_bytes"`
-	ExpectedXXHash   string             `json:"expected_xxhash"`
-	CollidedFromPath string             `json:"collided_from_path,omitempty"`
-	CrossVolume      bool               `json:"cross_volume"`
-	Companions       []PlannedCompanion `json:"companions,omitempty"`
+	MediaID            string             `json:"media_id"`
+	OpType             db.OpType          `json:"op_type,omitempty"`
+	IsRename           bool               `json:"is_rename"`
+	IsOutputRelocation bool               `json:"is_output_relocation,omitempty"`
+	SrcPath            string             `json:"src_path"`
+	DstPath            string             `json:"dst_path"`
+	RelFolder          string             `json:"rel_folder"`
+	SizeBytes          int64              `json:"size_bytes"`
+	ExpectedXXHash     string             `json:"expected_xxhash"`
+	CollidedFromPath   string             `json:"collided_from_path,omitempty"`
+	CrossVolume        bool               `json:"cross_volume"`
+	Companions         []PlannedCompanion `json:"companions,omitempty"`
 }
 
 // MissingSourceInfo records a pending source item whose file no longer exists
@@ -219,9 +220,6 @@ func PlanApply(
 		if it.SkipOnApply {
 			continue
 		}
-		if _, err := os.Stat(it.SourcePath); err != nil {
-			continue
-		}
 		a, assigned := assignByMedia[it.ID]
 		if quarantineOnApply[it.ID] {
 			assigned = true
@@ -232,12 +230,23 @@ func PlanApply(
 		if !assigned && strings.TrimSpace(it.TargetFilename) == "" {
 			continue
 		}
-		willMove := mode == db.ApplyModeMove || isUnderDir(it.SourcePath, absDest) || (!assigned && strings.TrimSpace(it.TargetFilename) != "" && strings.TrimSpace(it.TargetFilename) != it.Filename)
+		applySource := it.SourcePath
+		usingAppliedOutput := false
+		if mode == db.ApplyModeCopy {
+			if outputPath, ok := validAppliedOutputPath(it, a); ok {
+				applySource = outputPath
+				usingAppliedOutput = true
+			}
+		}
+		if _, err := os.Stat(applySource); err != nil {
+			continue
+		}
+		willMove := usingAppliedOutput || mode == db.ApplyModeMove || isUnderDir(applySource, absDest) || (!assigned && strings.TrimSpace(it.TargetFilename) != "" && strings.TrimSpace(it.TargetFilename) != it.Filename)
 		if !willMove {
 			continue
 		}
-		applySources[canonicalPathKey(it.SourcePath)] = struct{}{}
-		for _, comp := range FindCompanions(it.SourcePath, compExts) {
+		applySources[canonicalPathKey(applySource)] = struct{}{}
+		for _, comp := range FindCompanions(applySource, compExts) {
 			applySources[canonicalPathKey(comp.SrcPath)] = struct{}{}
 		}
 	}
@@ -296,11 +305,19 @@ func PlanApply(
 		// Verify src_path exists on disk during Dry-Run so moved or externally
 		// deleted files are flagged cleanly instead of causing fake collisions or
 		// batch failures on Apply.
-		if _, statErr := os.Stat(it.SourcePath); statErr != nil {
+		applySource := it.SourcePath
+		usingAppliedOutput := false
+		if mode == db.ApplyModeCopy {
+			if outputPath, valid := validAppliedOutputPath(it, a); valid {
+				applySource = outputPath
+				usingAppliedOutput = true
+			}
+		}
+		if _, statErr := os.Stat(applySource); statErr != nil {
 			plan.MissingSources = append(plan.MissingSources, MissingSourceInfo{
 				MediaID:    it.ID,
 				Filename:   it.Filename,
-				SourcePath: it.SourcePath,
+				SourcePath: applySource,
 				Error:      statErr.Error(),
 			})
 			continue
@@ -309,20 +326,30 @@ func PlanApply(
 		cleanRel := filepath.FromSlash(strings.TrimPrefix(relPath, "/"))
 		rawDst := filepath.Join(absDest, cleanRel)
 		if inPlaceRename {
-			rawDst = filepath.Join(filepath.Dir(it.SourcePath), targetFilename)
-			cleanRel = filepath.Base(filepath.Dir(it.SourcePath))
+			inPlaceDir := filepath.Dir(it.SourcePath)
+			if usingAppliedOutput {
+				inPlaceDir = filepath.Dir(applySource)
+			}
+			rawDst = filepath.Join(inPlaceDir, targetFilename)
+			cleanRel = filepath.Base(inPlaceDir)
 		}
 
 		// Skip no-op if source and resolved destination are identical.
-		if filepath.Clean(it.SourcePath) == filepath.Clean(rawDst) {
+		if canonicalPathKey(applySource) == canonicalPathKey(rawDst) && !usingAppliedOutput {
 			reserved[canonicalPathKey(rawDst)] = struct{}{}
 			continue
 		}
 
-		isDestToDest := isUnderDir(it.SourcePath, absDest)
+		isOutputRelocation := usingAppliedOutput && filepath.Clean(applySource) != filepath.Clean(rawDst)
+		isDestToDest := isUnderDir(applySource, absDest)
 		opType := db.OpCopy
-		if inPlaceRename || isDestToDest || mode == db.ApplyModeMove {
+		if isOutputRelocation || inPlaceRename || isDestToDest || mode == db.ApplyModeMove {
 			opType = db.OpMove
+		}
+		if usingAppliedOutput && canonicalPathKey(applySource) == canonicalPathKey(rawDst) {
+			reserved[canonicalPathKey(rawDst)] = struct{}{}
+			plan.AlreadySyncedCount++
+			continue
 		}
 
 		// In Copy mode, skip items (and companions) whose exact content already exists
@@ -338,12 +365,17 @@ func PlanApply(
 		}
 
 		resolvedDst, collided := resolveApplyPath(rawDst, reserved, applySources)
+		if canonicalPathKey(applySource) == canonicalPathKey(resolvedDst) {
+			reserved[canonicalPathKey(resolvedDst)] = struct{}{}
+			plan.AlreadySyncedCount++
+			continue
+		}
 		if collided {
 			plan.Collisions = append(plan.Collisions, CollisionInfo{
 				MediaID:     it.ID,
 				OriginalDst: rawDst,
 				ResolvedDst: resolvedDst,
-				SourcePath:  it.SourcePath,
+				SourcePath:  applySource,
 			})
 		}
 		if opType == db.OpMove {
@@ -355,7 +387,7 @@ func PlanApply(
 			plan.CopyCount++
 		}
 
-		crossVol := isCrossVolume(it.SourcePath, resolvedDst)
+		crossVol := isCrossVolume(applySource, resolvedDst)
 		if opType == db.OpMove && crossVol {
 			plan.CrossVolumeCount++
 		}
@@ -371,21 +403,22 @@ func PlanApply(
 		}
 
 		op := PlannedOp{
-			MediaID:        it.ID,
-			OpType:         opType,
-			IsRename:       isRename,
-			SrcPath:        it.SourcePath,
-			DstPath:        resolvedDst,
-			RelFolder:      relFolder,
-			SizeBytes:      it.SizeBytes,
-			ExpectedXXHash: it.XXHash64,
-			CrossVolume:    crossVol,
+			MediaID:            it.ID,
+			OpType:             opType,
+			IsRename:           isRename,
+			SrcPath:            applySource,
+			DstPath:            resolvedDst,
+			RelFolder:          relFolder,
+			SizeBytes:          it.SizeBytes,
+			ExpectedXXHash:     it.XXHash64,
+			CrossVolume:        crossVol,
+			IsOutputRelocation: isOutputRelocation,
 		}
 		if collided {
 			op.CollidedFromPath = rawDst
 		}
 
-		for _, comp := range FindCompanions(it.SourcePath, compExts) {
+		for _, comp := range FindCompanions(applySource, compExts) {
 			rawCompDst := companionDstPath(resolvedDst, comp)
 			if canonicalPathKey(comp.SrcPath) == canonicalPathKey(rawCompDst) {
 				reserved[canonicalPathKey(rawCompDst)] = struct{}{}
@@ -589,6 +622,21 @@ func canonicalPathKey(p string) string {
 		return strings.ToLower(clean)
 	}
 	return clean
+}
+
+func validAppliedOutputPath(item db.MediaItem, assignment db.Assignment) (string, bool) {
+	outputPath := strings.TrimSpace(assignment.AppliedOutputPath)
+	if outputPath == "" || item.XXHash64 == "" {
+		return "", false
+	}
+	if _, err := os.Stat(outputPath); err != nil {
+		return "", false
+	}
+	hash, err := scanner.ComputeXXHash64(outputPath)
+	if err != nil || hash != item.XXHash64 {
+		return "", false
+	}
+	return outputPath, true
 }
 
 func isAlreadySyncedCopyTarget(

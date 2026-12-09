@@ -97,7 +97,7 @@ func UndoBatch(
 		tmpPath := tempRenameStagePath(op.DstPath)
 		if err := moveFilePreserveMtime(op.DstPath, tmpPath, op.ExpectedXXHash); err == nil {
 			stagedUndoPaths[op.ID] = tmpPath
-			if op.MediaID != nil && !op.IsCompanion {
+			if op.MediaID != nil && !op.IsCompanion && !op.IsOutputRelocation {
 				_ = r.RelocateMovedMedia(ctx, *op.MediaID, tmpPath, false)
 			}
 		}
@@ -129,6 +129,17 @@ func UndoBatch(
 		}
 
 		status, reason := revertSingleOpWithSource(ctx, r, op, stagedUndoPaths[op.ID])
+		if status == db.OpStatusUndone && op.MediaID != nil && !op.IsCompanion && batch.BatchType == db.BatchTypeApply && batch.ApplyMode == string(db.ApplyModeCopy) {
+			if op.OpType == db.OpCopy {
+				if err := r.ClearAssignmentAppliedOutputPath(ctx, *op.MediaID, op.DstPath); err != nil {
+					status, reason = db.OpStatusFailed, err.Error()
+				}
+			} else if op.OpType == db.OpMove && op.IsOutputRelocation {
+				if err := r.SetAssignmentAppliedOutputPath(ctx, *op.MediaID, op.SrcPath); err != nil {
+					status, reason = db.OpStatusFailed, err.Error()
+				}
+			}
+		}
 		_ = r.UpdateOperationStatus(ctx, op.ID, status, reason, &now)
 
 		switch status {
@@ -227,8 +238,10 @@ func revertSingleOpWithSource(ctx context.Context, r *repo.Repo, op db.Operation
 			case db.OpQuarantineDup:
 				_ = r.RelocateMediaWithStatus(ctx, *op.MediaID, op.SrcPath, false, db.MediaStatusActive)
 			case db.OpMove:
-				_ = r.RelocateMovedMedia(ctx, *op.MediaID, op.SrcPath, false)
-				updateAssignmentFilename(ctx, r, *op.MediaID, filepath.Base(op.SrcPath))
+				if !op.IsOutputRelocation {
+					_ = r.RelocateMovedMedia(ctx, *op.MediaID, op.SrcPath, false)
+					updateAssignmentFilename(ctx, r, *op.MediaID, filepath.Base(op.SrcPath))
+				}
 			}
 		}
 		return db.OpStatusUndone, ""

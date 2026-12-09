@@ -250,17 +250,18 @@ type FolderRule struct {
 
 // Assignment stores the virtual destination for a media item prior to Apply.
 type Assignment struct {
-	MediaID         string
-	WorkspaceID     string
-	FolderID        *string
-	Source          AssignmentSource
-	Confidence      float64
-	Margin          float64
-	MatchedRuleID   *string
-	IsSeed          bool
-	IsLocked        bool
-	ProposedRelPath string
-	UpdatedAt       time.Time
+	MediaID           string
+	WorkspaceID       string
+	FolderID          *string
+	Source            AssignmentSource
+	Confidence        float64
+	Margin            float64
+	MatchedRuleID     *string
+	IsSeed            bool
+	IsLocked          bool
+	ProposedRelPath   string
+	AppliedOutputPath string
+	UpdatedAt         time.Time
 }
 
 // AssignmentFilter narrows ListAssignments queries.
@@ -295,19 +296,20 @@ type ApplyBatch struct {
 
 // OperationLog records an individual filesystem operation inside an ApplyBatch.
 type OperationLog struct {
-	ID               string
-	BatchID          string
-	WorkspaceID      string
-	MediaID          *string
-	SeqNo            int
-	OpType           OpType
-	IsCompanion      bool
-	SrcPath          string
-	DstPath          string
-	ExpectedXXHash   string
-	CollidedFromPath string
-	Status           OpStatus
-	ErrorMessage     string
-	CreatedAt        time.Time
-	UndoneAt         *time.Time
+	ID                 string
+	BatchID            string
+	WorkspaceID        string
+	MediaID            *string
+	SeqNo              int
+	OpType             OpType
+	IsCompanion        bool
+	IsOutputRelocation bool
+	SrcPath            string
+	DstPath            string
+	ExpectedXXHash     string
+	CollidedFromPath   string
+	Status             OpStatus
+	ErrorMessage       string
+	CreatedAt          time.Time
+	UndoneAt           *time.Time
 }
