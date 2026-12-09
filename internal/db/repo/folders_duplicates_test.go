@@ -232,7 +232,16 @@ func TestDuplicateGroups(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("insert group with self-linked member: %v", err)
 	}
-	if err := r.SetDuplicateMemberDecision(ctx, "g3", selfID, db.DecisionQuarantine); err == nil {
-		t.Fatal("expected a self-linked item to be protected from triage")
+	if err := r.SetDuplicateMemberDecision(ctx, "g3", selfID, db.DecisionUndecided); err != nil {
+		t.Fatalf("suggested keeper must remain editable in review: %v", err)
+	}
+	groups, err = r.ListDuplicateGroups(ctx, ws.ID, db.DuplicateGroupExact, false)
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("read group after changing keeper decision: %+v err=%v", groups, err)
+	}
+	for _, member := range groups[0].Members {
+		if member.MediaID == selfID && member.Decision != db.DecisionUndecided {
+			t.Fatalf("expected keeper's virtual decision to be editable, got %+v", member)
+		}
 	}
 }

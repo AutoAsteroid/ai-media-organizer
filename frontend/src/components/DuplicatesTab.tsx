@@ -77,7 +77,7 @@ export function DuplicatesTab({
   const statusCounts = useMemo(() => {
     const count = (matches: (decision: string) => boolean) => new Set(
       effectiveGroups.flatMap((g) => g.members
-        .filter((m) => m.duplicate_of_media_id !== m.media_id && matches(m.decision))
+        .filter((m) => matches(m.decision))
         .map((m) => m.media_id)),
     ).size;
     return {
@@ -90,9 +90,7 @@ export function DuplicatesTab({
   const statusGroups = useMemo(
     () => effectiveGroups
       .map((g) => {
-        const members = g.members.map((m) => m.duplicate_of_media_id === m.media_id
-          ? { ...m, decision: "keep" as const }
-          : m);
+        const members = g.members;
         return {
           ...g,
           allKeep: members.length > 0 && members.every((m) => m.decision === "keep"),
@@ -154,7 +152,7 @@ export function DuplicatesTab({
     if (queue !== "needs_review") return [];
     const seen = new Set<string>();
     return queuedGroups.flatMap((g) => g.members
-      .filter((m) => m.duplicate_of_media_id !== m.media_id && m.decision !== "keep" && !m.is_destination_existing && !seen.has(m.media_id))
+      .filter((m) => m.decision !== "keep" && !m.is_destination_existing && !seen.has(m.media_id))
       .map((m) => { seen.add(m.media_id); return { groupID: g.id, mediaID: m.media_id }; }));
   }, [queuedGroups, queue]);
 
@@ -347,8 +345,7 @@ export function DuplicatesTab({
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {g.members.map((m) => {
-                  const isSelfLinked = m.duplicate_of_media_id === m.media_id;
-                  const keep = m.decision === "keep" || isSelfLinked;
+                  const keep = m.decision === "keep";
                   const selectionKey = `${g.id}:${m.media_id}`;
                   const keeper = g.members.find((member) => member.media_id === g.keeper_media_id && member.media_id !== m.media_id);
                   const duplicateOf = m.duplicate_of_media_id !== m.media_id
@@ -357,11 +354,10 @@ export function DuplicatesTab({
                   return (
                     <div
                       key={m.media_id}
-                      title={queue === "needs_review" && isSelfLinked ? "Self-linked items cannot be triaged as duplicates" : undefined}
                       onClick={() => queue === "needs_review"
-                        ? isSelfLinked ? undefined : void toggleKeep(g.id, m.media_id, keep)
+                        ? void toggleKeep(g.id, m.media_id, keep)
                         : setSelected(s => s.includes(selectionKey) ? s.filter(x => x !== selectionKey) : [...s, selectionKey])}
-                      className={`${queue === "needs_review" && isSelfLinked ? "cursor-default" : "cursor-pointer"} overflow-hidden rounded-lg border transition ${
+                      className={`cursor-pointer overflow-hidden rounded-lg border transition ${
                         selected.includes(selectionKey)
                           ? queue === "needs_review"
                             ? "border-indigo-400 ring-1 ring-indigo-400/60"

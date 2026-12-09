@@ -580,9 +580,6 @@ func (s *Service) GetDuplicateGroups(workspaceID, groupType string) ([]Duplicate
 				dateStr = it.ExifTakenAt.Format(time.RFC3339)
 			}
 			decision := m.Decision
-			if derefString(it.DuplicateOfMediaID) == it.ID {
-				decision = db.DecisionKeep
-			}
 			dto.Members = append(dto.Members, DuplicateMemberDTO{
 				MediaID:                it.ID,
 				Filename:               it.Filename,

@@ -240,19 +240,6 @@ func (r *Repo) SetDuplicateMemberDecision(
 	groupID, mediaID string,
 	decision db.DuplicateDecision,
 ) error {
-	if decision != db.DecisionKeep {
-		var isSelfLinked bool
-		if err := r.sql.QueryRowContext(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM media_items
-				WHERE id = ? AND duplicate_of_media_id = ?
-			)`, mediaID, mediaID).Scan(&isSelfLinked); err != nil {
-			return fmt.Errorf("repo: check duplicate lineage: %w", err)
-		}
-		if isSelfLinked {
-			return fmt.Errorf("repo: cannot triage an item linked as a duplicate of itself")
-		}
-	}
 	res, err := r.sql.ExecContext(ctx, `
 		UPDATE duplicate_members SET decision = ? WHERE media_id = ? AND EXISTS (SELECT 1 FROM duplicate_members selected WHERE selected.group_id = ? AND selected.media_id = ?)`,
 		string(decision), mediaID, groupID, mediaID,
