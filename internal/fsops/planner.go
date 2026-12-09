@@ -241,7 +241,7 @@ func PlanApply(
 		if _, err := os.Stat(applySource); err != nil {
 			continue
 		}
-		willMove := usingAppliedOutput || mode == db.ApplyModeMove || isUnderDir(applySource, absDest) || (!assigned && strings.TrimSpace(it.TargetFilename) != "" && strings.TrimSpace(it.TargetFilename) != it.Filename)
+		willMove := usingAppliedOutput || mode == db.ApplyModeMove || isUnderDir(applySource, absDest)
 		if !willMove {
 			continue
 		}
@@ -343,7 +343,7 @@ func PlanApply(
 		isOutputRelocation := usingAppliedOutput && filepath.Clean(applySource) != filepath.Clean(rawDst)
 		isDestToDest := isUnderDir(applySource, absDest)
 		opType := db.OpCopy
-		if isOutputRelocation || inPlaceRename || isDestToDest || mode == db.ApplyModeMove {
+		if isOutputRelocation || isDestToDest || mode == db.ApplyModeMove {
 			opType = db.OpMove
 		}
 		if usingAppliedOutput && canonicalPathKey(applySource) == canonicalPathKey(rawDst) {

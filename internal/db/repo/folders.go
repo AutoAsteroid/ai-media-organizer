@@ -632,12 +632,12 @@ func scanAssignment(r rowScanner) (db.Assignment, error) {
 
 // SetAssignmentAppliedOutputPath tracks the current Copy-mode output for an item.
 func (r *Repo) SetAssignmentAppliedOutputPath(ctx context.Context, mediaID, outputPath string) error {
-	res, err := r.sql.ExecContext(ctx, `UPDATE assignments SET applied_output_path = ?, updated_at = ? WHERE media_id = ?`,
+	_, err := r.sql.ExecContext(ctx, `UPDATE assignments SET applied_output_path = ?, updated_at = ? WHERE media_id = ?`,
 		nullStringFromStr(outputPath), formatTime(time.Now().UTC()), mediaID)
 	if err != nil {
 		return fmt.Errorf("repo: update assignment applied output path: %w", err)
 	}
-	return requireOneRow(res)
+	return nil
 }
 
 // ClearAssignmentAppliedOutputPath clears the tracked output only when it still

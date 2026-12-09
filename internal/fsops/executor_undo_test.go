@@ -326,7 +326,75 @@ func TestCopyApplyRenameRelocatesTrackedOutputAndUndoRestoresBothSteps(t *testin
 	}
 }
 
-func TestExecuteApplyStagesInPlaceRenameSwapWithSidecarsAndUndo(t *testing.T) {
+func TestInPlaceRenameInCopyModeCopiesContentsAndPreservesSource(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	root := t.TempDir()
+	source := filepath.Join(root, "original.jpg")
+	contents := []byte("in-place copy content")
+	if err := os.WriteFile(source, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := scanner.ComputeXXHash64(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("InPlaceCopy", []string{root}, filepath.Join(root, "output")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{{
+		ID: "in-place", WorkspaceID: ws.ID, SourcePath: source, Filename: "original.jpg",
+		Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: int64(len(contents)),
+		XXHash64: hash, FileModifiedAt: time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetMediaTargetFilename(ctx, "in-place", "renamed.jpg"); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	if err != nil || plan.CopyCount != 1 || plan.MoveCount != 0 || len(plan.Operations) != 1 {
+		t.Fatalf("In Place Copy plan should contain one copy: plan=%+v err=%v", plan, err)
+	}
+	op := plan.Operations[0]
+	copyPath := filepath.Join(root, "renamed.jpg")
+	if op.OpType != db.OpCopy || op.SrcPath != source || op.DstPath != copyPath {
+		t.Fatalf("unexpected In Place Copy operation: %+v", op)
+	}
+
+	result, err := fsops.ExecuteApply(ctx, r, plan, nil)
+	if err != nil || result.Failed != 0 || result.Batch.ApplyMode != string(db.ApplyModeCopy) {
+		t.Fatalf("ExecuteApply: result=%+v err=%v", result, err)
+	}
+	for _, filename := range []string{source, copyPath} {
+		got, err := os.ReadFile(filename)
+		if err != nil || string(got) != string(contents) {
+			t.Fatalf("expected file %q to contain original bytes %q; got %q err=%v", filename, contents, got, err)
+		}
+	}
+
+	undo, err := fsops.UndoBatch(ctx, r, result.Batch.ID, nil)
+	if err != nil || undo.Status != db.BatchStatusUndone {
+		t.Fatalf("UndoBatch: summary=%+v err=%v", undo, err)
+	}
+	if _, err := os.Stat(copyPath); !os.IsNotExist(err) {
+		t.Fatalf("Undo should remove the copied In Place file: err=%v", err)
+	}
+	got, err := os.ReadFile(source)
+	if err != nil || string(got) != string(contents) {
+		t.Fatalf("Undo should preserve original source contents: got=%q err=%v", got, err)
+	}
+}
+
+func TestExecuteApplyStagesInPlaceRenameMoveSwapWithSidecarsAndUndo(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.OpenMemory()
 	if err != nil {
@@ -364,7 +432,7 @@ func TestExecuteApplyStagesInPlaceRenameSwapWithSidecarsAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeMove})
 	if err != nil {
 		t.Fatalf("PlanApply: %v", err)
 	}
