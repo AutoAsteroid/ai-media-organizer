@@ -27,6 +27,7 @@ export function ModelConsentModal({
   const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
+  const [needsSigLIPRuntimeRepair, setNeedsSigLIPRuntimeRepair] = useState(false);
   const autoCloseTimerRef = useRef<number | null>(null);
 
   const clearAutoClose = () => {
@@ -42,6 +43,7 @@ export function ModelConsentModal({
       setProgress(null);
       setDownloading(false);
       setError("");
+      setNeedsSigLIPRuntimeRepair(false);
     }
     return clearAutoClose;
   }, [open]);
@@ -107,6 +109,47 @@ export function ModelConsentModal({
       autoCloseTimerRef.current = window.setTimeout(() => {
         onClose();
       }, 400);
+    } catch (e) {
+      setDownloading(false);
+      const message = String(e);
+      if (selected.id === "ViT-B-16-SigLIP" && message.includes("requires Python packages")) {
+        setNeedsSigLIPRuntimeRepair(true);
+        setError("SigLIP support packages are missing from the local AI runtime. Install them to load the cached model.");
+      } else {
+        setError(message);
+      }
+    }
+  };
+
+  const handleRepairSigLIPRuntime = async () => {
+    if (!selected || downloading) return;
+    clearAutoClose();
+    setError("");
+    setDownloading(true);
+    setProgress({
+      phase: "bootstrapping",
+      model_id: selected.id,
+      downloaded_bytes: 0,
+      total_bytes: 0,
+      percent: 3,
+      message: "Installing SigLIP support packages...",
+    });
+    try {
+      await backend().BootstrapSidecar(true);
+      setProgress({
+        phase: "loading",
+        model_id: selected.id,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 96,
+        message: "Loading SigLIP from local cache...",
+      });
+      await backend().EnsureModel(selected.id, false);
+      setDownloading(false);
+      setNeedsSigLIPRuntimeRepair(false);
+      onModelLoaded?.(selected.id);
+      await onModelReady();
+      autoCloseTimerRef.current = window.setTimeout(() => onClose(), 400);
     } catch (e) {
       setDownloading(false);
       setError(String(e));
@@ -221,6 +264,7 @@ export function ModelConsentModal({
                   if (!downloading) {
                     clearAutoClose();
                     setError("");
+                    setNeedsSigLIPRuntimeRepair(false);
                     setProgress(null);
                   }
                 }}
@@ -301,7 +345,16 @@ export function ModelConsentModal({
           <button onClick={onClose} className="rounded-lg px-4 py-2 text-sm text-slate-300 hover:bg-slate-800">
             Close
           </button>
-          {selected && (!health.sidecar_available || (!selected.cached && !selected.loaded)) ? (
+          {needsSigLIPRuntimeRepair && selected ? (
+            <button
+              disabled={downloading}
+              onClick={() => void handleRepairSigLIPRuntime()}
+              className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {downloading ? "Installing SigLIP Support..." : "I Consent - Install SigLIP Support & Load"}
+            </button>
+          ) : selected && (!health.sidecar_available || (!selected.cached && !selected.loaded)) ? (
             <button
               disabled={downloading}
               onClick={() => handleLoadOrDownload(true)}
