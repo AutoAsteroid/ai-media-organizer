@@ -160,14 +160,14 @@ func TestDuplicateVirtualTriageAndApplyUndo(t *testing.T) {
 			quarantineOp = &plan.Operations[i]
 		}
 	}
-	if quarantineOp == nil || filepath.Base(filepath.Dir(quarantineOp.DstPath)) != "Duplicates" {
-		t.Fatalf("quarantine decision must target Duplicates/: %+v", quarantineOp)
+	if quarantineOp == nil || filepath.Base(filepath.Dir(quarantineOp.DstPath)) != "Quarantined" {
+		t.Fatalf("quarantine decision must target Quarantined/: %+v", quarantineOp)
 	}
 	res, err := fsops.ExecuteApply(ctx, r, plan, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dst, "Duplicates", "quarantine.jpg")); err != nil {
+	if _, err := os.Stat(filepath.Join(dst, "Quarantined", "quarantine.jpg")); err != nil {
 		t.Fatalf("quarantine-on-apply was not executed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(src, "skip.jpg")); err != nil {
@@ -203,12 +203,12 @@ func TestDuplicateVirtualTriageAndApplyUndo(t *testing.T) {
 	}
 	keeperQuarantined := false
 	for _, op := range keeperQuarantinePlan.Operations {
-		if op.MediaID == "k" && filepath.Base(filepath.Dir(op.DstPath)) == "Duplicates" {
+		if op.MediaID == "k" && filepath.Base(filepath.Dir(op.DstPath)) == "Quarantined" {
 			keeperQuarantined = true
 		}
 	}
 	if !keeperQuarantined {
-		t.Fatal("primary keeper marked for quarantine must be planned into Duplicates/")
+		t.Fatal("primary keeper marked for quarantine must be planned into Quarantined/")
 	}
 }
 

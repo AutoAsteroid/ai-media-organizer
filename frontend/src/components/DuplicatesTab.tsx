@@ -216,7 +216,7 @@ export function DuplicatesTab({
         for (const { groupID, mediaID } of targets) delete next[`${groupID}:${mediaID}`];
         return next;
       });
-      setSelected([]); setBanner(decision === "skip_on_apply" ? "Selected duplicates will be skipped during Apply; source files remain untouched." : decision === "quarantine" ? "Selected duplicates are queued for Duplicates/ during Review & Apply." : "Selected duplicates restored to Needs Review.");
+      setSelected([]); setBanner(decision === "skip_on_apply" ? "Selected duplicates will be skipped during Apply; source files remain untouched." : decision === "quarantine" ? "Selected duplicates are queued for Quarantined/ during Review & Apply." : "Selected duplicates restored to Needs Review.");
       await onRefresh();
     } catch (e) {
       setBanner(`Error: ${String(e)}`);

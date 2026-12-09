@@ -149,7 +149,7 @@ func SanitizeFilenameStem(raw, spaceReplacer string) string {
 
 func isReviewSystemName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	return lower == "review" || lower == "duplicates"
+	return lower == "review" || lower == "quarantined" || lower == "skipped"
 }
 
 func effectiveItemTime(it db.MediaItem) time.Time {
@@ -551,15 +551,15 @@ func buildRenamePlan(
 	}
 
 	type draftEntry struct {
-		item        db.MediaItem
-		row         RenamePreviewRow
-		rawStem     string
-		ext         string
-		dir         string
-		rawDst      string
-		missing     bool
-		exactSame   bool
-		companions  []CompanionFile
+		item       db.MediaItem
+		row        RenamePreviewRow
+		rawStem    string
+		ext        string
+		dir        string
+		rawDst     string
+		missing    bool
+		exactSame  bool
+		companions []CompanionFile
 	}
 
 	drafts := make([]draftEntry, 0, len(filtered))

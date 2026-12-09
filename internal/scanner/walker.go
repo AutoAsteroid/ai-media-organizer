@@ -136,11 +136,11 @@ func DiscoverFiles(ctx context.Context, ws db.Workspace, cfg Config) ([]Discover
 			name := d.Name()
 			isRoot := canonicalPathKey(path) == canonicalPathKey(absRoot)
 			lowerName := strings.ToLower(name)
-			if d.IsDir() && IsInDuplicatesDir(path, ws.DestinationPath) {
+			if d.IsDir() && IsInQuarantineDir(path, ws.DestinationPath) {
 				return filepath.SkipDir
 			}
 			if isDestExisting && d.IsDir() && canonicalPathKey(filepath.Dir(path)) == canonicalPathKey(absRoot) &&
-				(lowerName == "duplicates" || lowerName == "review") {
+				(lowerName == "duplicates" || lowerName == "quarantined" || lowerName == "skipped" || lowerName == "review") {
 				return filepath.SkipDir
 			}
 			if !isRoot && shouldSkipEntry(name, path, d.IsDir(), cfg) {
@@ -243,13 +243,13 @@ func canonicalPathKey(p string) string {
 	return clean
 }
 
-// IsInDuplicatesDir reports whether filePath is inside <destPath>/Duplicates so
-// quarantined files are never re-scanned or included in perceptual/exact duplicate hashing.
-func IsInDuplicatesDir(filePath, destPath string) bool {
+// IsInQuarantineDir reports whether filePath is inside the current or legacy quarantine destination.
+// Such files are never re-scanned or included in perceptual/exact duplicate hashing.
+func IsInQuarantineDir(filePath, destPath string) bool {
 	if strings.TrimSpace(destPath) == "" {
 		return false
 	}
-	return isUnderDir(filePath, filepath.Join(destPath, "Duplicates"))
+	return isUnderDir(filePath, filepath.Join(destPath, "Quarantined")) || isUnderDir(filePath, filepath.Join(destPath, "Duplicates"))
 }
 
 func isUnderDir(filePath, dirPath string) bool {

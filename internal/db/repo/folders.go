@@ -209,17 +209,14 @@ func (r *Repo) EnsureReviewFolder(ctx context.Context, workspaceID string) (db.F
 	)
 }
 
-// EnsureDuplicatesFolder idempotently retrieves or creates the top-level
-// 'Duplicates' system bucket used to display quarantined duplicates inside the
-// Category Tree.
-func (r *Repo) EnsureDuplicatesFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
-	return r.ensureSystemFolder(
-		ctx,
-		workspaceID,
-		"Duplicates",
-		"Quarantined duplicate media moved to Duplicates/",
-		999999,
-	)
+// EnsureQuarantinedFolder retrieves or creates the top-level Quarantined virtual bucket.
+func (r *Repo) EnsureQuarantinedFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
+	return r.ensureSystemFolder(ctx, workspaceID, "Quarantined", "Items queued for quarantine during Review & Apply", 999999)
+}
+
+// EnsureSkippedFolder retrieves or creates the top-level Skipped virtual-only bucket.
+func (r *Repo) EnsureSkippedFolder(ctx context.Context, workspaceID string) (db.Folder, error) {
+	return r.ensureSystemFolder(ctx, workspaceID, "Skipped", "Virtual-only items excluded from Review & Apply", 1000000)
 }
 
 func (r *Repo) ensureSystemFolder(

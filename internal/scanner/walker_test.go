@@ -106,9 +106,9 @@ func TestDiscoverFilesFiltersAndDestinationIndex(t *testing.T) {
 	if byName["photo.jpg"].IsDestinationExisting {
 		t.Fatal("expected photo.jpg to be flagged IsDestinationExisting=false")
 	}
-	if !scanner.IsInDuplicatesDir(filepath.Join(dst, "Duplicates", "dupe.jpg"), dst) ||
-		scanner.IsInDuplicatesDir(filepath.Join(src, "Duplicates", "keep.jpg"), dst) {
-		t.Fatal("unexpected IsInDuplicatesDir boundary check result")
+	if !scanner.IsInQuarantineDir(filepath.Join(dst, "Duplicates", "dupe.jpg"), dst) ||
+		scanner.IsInQuarantineDir(filepath.Join(src, "Duplicates", "keep.jpg"), dst) {
+		t.Fatal("unexpected IsInQuarantineDir boundary check result")
 	}
 
 	// Even if a source root includes the parent of dst, <dst>/Duplicates must still be excluded.

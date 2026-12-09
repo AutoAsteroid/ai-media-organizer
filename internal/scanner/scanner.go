@@ -20,15 +20,15 @@ type FileScanError struct {
 
 // ScanResult summarizes a completed workspace scan and duplicate detection pass.
 type ScanResult struct {
-	WorkspaceID      string              `json:"workspace_id"`
-	TotalDiscovered  int                 `json:"total_discovered"`
-	ProcessedCount   int                 `json:"processed_count"`
+	WorkspaceID      string               `json:"workspace_id"`
+	TotalDiscovered  int                  `json:"total_discovered"`
+	ProcessedCount   int                  `json:"processed_count"`
 	ByType           map[db.MediaType]int `json:"by_type"`
-	ExactGroups      int                 `json:"exact_groups"`
-	PerceptualGroups int                 `json:"perceptual_groups"`
-	FFmpeg           FFmpegStatus        `json:"ffmpeg"`
-	VideoKeyframes   map[string][]string `json:"video_keyframes,omitempty"`
-	Errors           []FileScanError     `json:"errors,omitempty"`
+	ExactGroups      int                  `json:"exact_groups"`
+	PerceptualGroups int                  `json:"perceptual_groups"`
+	FFmpeg           FFmpegStatus         `json:"ffmpeg"`
+	VideoKeyframes   map[string][]string  `json:"video_keyframes,omitempty"`
+	Errors           []FileScanError      `json:"errors,omitempty"`
 }
 
 // Scanner orchestrates file discovery, hashing, metadata/thumbnail extraction,
@@ -241,7 +241,7 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 
 // RecomputeDuplicateGroups recalculates both exact and perceptual duplicate groups
 // over active workspace items, automatically excluding quarantined/purged items and
-// anything inside the Duplicates/ directory.
+// anything inside the Quarantined/ directory.
 func (s *Scanner) RecomputeDuplicateGroups(ctx context.Context, ws db.Workspace) (int, int, error) {
 	cfg := s.cfg.normalized()
 	allActive, err := s.repo.ListMediaItems(ctx, db.MediaFilter{
@@ -271,7 +271,7 @@ func (s *Scanner) RecomputeDuplicateGroups(ctx context.Context, ws db.Workspace)
 
 // RecomputePerceptualDuplicates re-clusters already-scanned active images and GIFs
 // in SQLite using updated similarity settings—allowing instant UI slider updates
-// while automatically excluding moved/purged items and the Duplicates directory.
+// while automatically excluding moved/purged items and the Quarantined directory.
 func (s *Scanner) RecomputePerceptualDuplicates(
 	ctx context.Context,
 	workspaceID string,
@@ -302,7 +302,7 @@ func filterActiveNonQuarantinePath(items []db.MediaItem, destPath string) []db.M
 		if it.Status != db.MediaStatusActive {
 			continue
 		}
-		if IsInDuplicatesDir(it.SourcePath, destPath) {
+		if IsInQuarantineDir(it.SourcePath, destPath) {
 			continue
 		}
 		out = append(out, it)

@@ -193,7 +193,7 @@ export interface OrganizerItemDTO {
   thumb_url: string;
   media_url: string;
   folder_id: string;
-  source: "rule" | "ai" | "manual" | "review" | "duplicate" | "";
+  source: "rule" | "ai" | "manual" | "review" | "quarantined" | "skipped" | "duplicate" | "";
   confidence: number;
   margin: number;
   is_seed: boolean;

@@ -74,7 +74,7 @@ export function SemanticSearchTab({
   const sliderDebounceRef = useRef<number | null>(null);
 
   const assignableFolders = useMemo(
-    () => folders.filter((f) => !f.is_system || f.name === "Review"),
+    () => folders.filter((f) => !f.is_system || ["Review", "Quarantined", "Skipped"].includes(f.name)),
     [folders],
   );
 
@@ -92,7 +92,7 @@ export function SemanticSearchTab({
     const folderPills = folders
       .filter((f) => {
         const lower = f.name.trim().toLowerCase();
-        return !f.is_system && lower !== "" && lower !== "review" && lower !== "duplicates";
+        return !f.is_system && lower !== "";
       })
       .sort((a, b) => b.item_count - a.item_count || a.depth - b.depth || a.sort_order - b.sort_order)
       .slice(0, 3)

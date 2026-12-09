@@ -165,12 +165,12 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 		t.Fatalf("expected 1 perceptual group at 75%% similarity, got %d err=%v", len(looseGroups), err)
 	}
 
-	// Items residing inside <dst>/Duplicates/ must be excluded from perceptual hashing even if marked active,
+	// Items residing inside <dst>/Quarantined/ must be excluded from perceptual hashing even if marked active,
 	// and deleting p3 on disk + re-scanning must clear the perceptual group cleanly.
 	if err := os.Remove(p3); err != nil {
 		t.Fatal(err)
 	}
-	dupDir := filepath.Join(dst, "Duplicates")
+	dupDir := filepath.Join(dst, "Quarantined")
 	if err := os.MkdirAll(dupDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 		t.Fatalf("ScanWorkspace after delete: %v", err)
 	}
 	if res3.PerceptualGroups != 0 {
-		t.Fatalf("expected 0 perceptual groups when p3 is deleted and only Duplicates/ has copy, got %d", res3.PerceptualGroups)
+		t.Fatalf("expected 0 perceptual groups when p3 is deleted and only Quarantined/ has copy, got %d", res3.PerceptualGroups)
 	}
 	afterRecompute, err := sc.RecomputePerceptualDuplicates(ctx, ws.ID, scanner.PerceptualConfig{
 		SimilarityPercent:      &loosePct,
@@ -211,6 +211,6 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 		ExcludeExactDuplicates: true,
 	})
 	if err != nil || len(afterRecompute) != 0 {
-		t.Fatalf("expected RecomputePerceptualDuplicates to exclude Duplicates/, got %+v err=%v", afterRecompute, err)
+		t.Fatalf("expected RecomputePerceptualDuplicates to exclude Quarantined/, got %+v err=%v", afterRecompute, err)
 	}
 }

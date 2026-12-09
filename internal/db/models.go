@@ -28,7 +28,7 @@ type MediaStatus string
 
 const (
 	MediaStatusActive      MediaStatus = "active"      // Eligible for classification and Apply
-	MediaStatusQuarantined MediaStatus = "quarantined" // Moved into Duplicates/ quarantine
+	MediaStatusQuarantined MediaStatus = "quarantined" // Moved into Quarantined/ bucket
 	MediaStatusPurged      MediaStatus = "purged"      // Permanently removed from quarantine
 	MediaStatusMissing     MediaStatus = "missing"     // Source file disappeared before Apply
 )

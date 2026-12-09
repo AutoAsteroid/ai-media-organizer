@@ -274,7 +274,7 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		t.Fatalf("expected 404 for mismatched workspace ID, got %d", recWrongWS.Code)
 	}
 
-	// Quarantine moves beach.png into Duplicates/ and surfaces it inside the Duplicates folder in GetWorkspaceView,
+	// Quarantine moves beach.png into Quarantined/ and surfaces it inside the Quarantined folder in GetWorkspaceView,
 	// and automatically clears resolved duplicate groups from perceptual/exact duplicate views.
 	dupCopyPath := filepath.Join(src, "beach_dup.png")
 	if raw, rErr := os.ReadFile(imgPath); rErr != nil {
@@ -308,7 +308,7 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	}
 	var duplicateFolderID string
 	for _, folder := range triagedView.Folders {
-		if folder.Name == "Duplicates" {
+		if folder.Name == "Skipped" {
 			duplicateFolderID = folder.ID
 		}
 	}
@@ -319,8 +319,8 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		}
 	}
 	if duplicateFolderID == "" || skippedItem == nil || !skippedItem.SkipOnApply ||
-		skippedItem.FolderID != duplicateFolderID || skippedItem.Source != "duplicate" || skippedItem.DuplicateOfFilename == "" {
-		t.Fatalf("skip-on-apply item should appear in virtual Duplicates with lineage and triage state: folder=%q item=%+v", duplicateFolderID, skippedItem)
+		skippedItem.FolderID != duplicateFolderID || skippedItem.Source != "skipped" || skippedItem.DuplicateOfFilename == "" {
+		t.Fatalf("skip-on-apply item should appear in virtual Skipped with lineage and triage state: folder=%q item=%+v", duplicateFolderID, skippedItem)
 	}
 	applyPlan, err := svc.PlanApply(ws.ID, "copy", false)
 	if err != nil || applyPlan.SkippedCount != 1 || applyPlan.QuarantineCount != 0 {
@@ -337,15 +337,21 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		t.Fatalf("GetWorkspaceView after virtual quarantine: %v", err)
 	}
 	var quarantinedItem *app.OrganizerItemDTO
+	var quarantineFolderID string
+	for _, folder := range quarantineView.Folders {
+		if folder.Name == "Quarantined" {
+			quarantineFolderID = folder.ID
+		}
+	}
 	for i := range quarantineView.Items {
 		if quarantineView.Items[i].MediaID == triageID {
 			quarantinedItem = &quarantineView.Items[i]
 		}
 	}
 	quarantinePlan, err := svc.PlanApply(ws.ID, "copy", false)
-	if err != nil || quarantinedItem == nil || quarantinedItem.FolderID != duplicateFolderID ||
+	if err != nil || quarantinedItem == nil || quarantinedItem.FolderID != quarantineFolderID ||
 		quarantinedItem.DuplicateDecision != string(db.DecisionQuarantine) || quarantinePlan.QuarantineCount != 1 {
-		t.Fatalf("quarantine-on-apply item should appear in virtual Duplicates and Apply summary: item=%+v plan=%+v err=%v", quarantinedItem, quarantinePlan, err)
+		t.Fatalf("quarantine-on-apply item should appear in virtual Quarantined and Apply summary: item=%+v plan=%+v err=%v", quarantinedItem, quarantinePlan, err)
 	}
 	if err := svc.SetDuplicateMemberDecision(groupsBeforeQ[0].ID, triageID, string(db.DecisionUndecided)); err != nil {
 		t.Fatalf("restore quarantined duplicate to review: %v", err)
@@ -379,12 +385,12 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	}
 	var dupFolderCount int
 	for _, fld := range dupView.Folders {
-		if fld.Name == "Duplicates" {
+		if fld.Name == "Quarantined" {
 			dupFolderCount = fld.ItemCount
 		}
 	}
-	if dupFolderCount != 1 || dupView.BySource["duplicate"] != 1 {
-		t.Fatalf("expected 1 item in Duplicates tree folder, got count=%d bySource=%+v", dupFolderCount, dupView.BySource)
+	if dupFolderCount != 1 || dupView.BySource["quarantined"] != 1 {
+		t.Fatalf("expected 1 item in Quarantined tree folder, got count=%d bySource=%+v", dupFolderCount, dupView.BySource)
 	}
 	if purgeRes, err := svc.PurgeQuarantine(ws.ID, true); err != nil || purgeRes.PurgedFiles == 0 {
 		t.Fatalf("PurgeQuarantine: %+v err=%v", purgeRes, err)

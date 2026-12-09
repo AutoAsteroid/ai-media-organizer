@@ -395,7 +395,7 @@ func SuggestSearchQueries(
 	var userFolders []db.Folder
 	for _, f := range folders {
 		lower := strings.ToLower(strings.TrimSpace(f.Name))
-		if f.IsSystem || lower == "" || lower == "review" || lower == "duplicates" {
+		if f.IsSystem || lower == "" || lower == "review" || lower == "quarantined" || lower == "skipped" {
 			continue
 		}
 		userFolders = append(userFolders, f)

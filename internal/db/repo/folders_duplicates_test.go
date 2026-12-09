@@ -48,7 +48,7 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 		t.Fatalf("expected same child name under different parent to succeed: %v", err)
 	}
 
-	// EnsureReviewFolder and EnsureDuplicatesFolder are idempotent.
+	// EnsureReviewFolder and EnsureQuarantinedFolder are idempotent.
 	rev1, err := r.EnsureReviewFolder(ctx, ws.ID)
 	if err != nil || rev1.Name != "Review" || !rev1.IsSystem {
 		t.Fatalf("EnsureReviewFolder 1: %+v err=%v", rev1, err)
@@ -57,9 +57,13 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 	if err != nil || rev1.ID != rev2.ID || !rev1.IsSystem {
 		t.Fatalf("EnsureReviewFolder mismatch: rev1=%+v rev2=%+v err=%v", rev1, rev2, err)
 	}
-	dups, err := r.EnsureDuplicatesFolder(ctx, ws.ID)
-	if err != nil || dups.Name != "Duplicates" || !dups.IsSystem {
-		t.Fatalf("EnsureDuplicatesFolder: %+v err=%v", dups, err)
+	dups, err := r.EnsureQuarantinedFolder(ctx, ws.ID)
+	if err != nil || dups.Name != "Quarantined" || !dups.IsSystem {
+		t.Fatalf("EnsureQuarantinedFolder: %+v err=%v", dups, err)
+	}
+	skipped, err := r.EnsureSkippedFolder(ctx, ws.ID)
+	if err != nil || skipped.Name != "Skipped" || !skipped.IsSystem {
+		t.Fatalf("EnsureSkippedFolder: %+v err=%v", skipped, err)
 	}
 
 	if err := r.UpdateFolderVectors(ctx, child1.ID, []float32{0.1, 0.2}, "ViT-B-32", []float32{0.3, 0.4}, 5); err != nil {

@@ -74,7 +74,7 @@ export function SmartRenamerTab({
     () =>
       folders.filter((f) => {
         const lower = f.name.trim().toLowerCase();
-        return !f.is_system && lower !== "review" && lower !== "duplicates";
+        return !f.is_system && lower !== "review" && lower !== "quarantined" && lower !== "skipped";
       }),
     [folders],
   );

@@ -58,7 +58,6 @@ const MIN_MATCH_HELP =
 const LEAD_MARGIN_HELP =
   "How far ahead the #1 folder must beat the #2 runner-up so close ties go to Review instead of guessing.";
 const UNASSIGNED_TARGET = "__unassigned__";
-const DUPLICATES_TARGET = "__duplicates__";
 
 export function OrganizerSplitPane({
   view,
@@ -160,14 +159,14 @@ export function OrganizerSplitPane({
     return f.is_system && f.name.trim().toLowerCase() === "review";
   };
 
-  const isDuplicatesFolder = (f: FolderDTO) => {
-    return f.is_system && f.name.trim().toLowerCase() === "duplicates";
-  };
+  const isQuarantinedFolder = (f: FolderDTO) => f.is_system && f.name.trim().toLowerCase() === "quarantined";
+  const isSkippedFolder = (f: FolderDTO) => f.is_system && f.name.trim().toLowerCase() === "skipped";
+  const isTriageFolder = (f: FolderDTO) => isQuarantinedFolder(f) || isSkippedFolder(f);
 
   const handleSelectFolder = (folderID: string) => {
     setSelectedFolderID(folderID);
     if (folderID === "all") {
-      if (sourceFilter === "review" || sourceFilter === "duplicate") {
+      if (sourceFilter === "review" || sourceFilter === "quarantined" || sourceFilter === "skipped") {
         setSourceFilter("all");
       }
       return;
@@ -176,27 +175,29 @@ export function OrganizerSplitPane({
     if (!clicked) return;
     if (isReviewFolder(clicked)) {
       setSourceFilter("review");
-    } else if (isDuplicatesFolder(clicked)) {
-      setSourceFilter("duplicate");
-    } else if (sourceFilter === "review" || sourceFilter === "duplicate") {
+    } else if (isQuarantinedFolder(clicked)) {
+      setSourceFilter("quarantined");
+    } else if (isSkippedFolder(clicked)) {
+      setSourceFilter("skipped");
+    } else if (sourceFilter === "review" || sourceFilter === "quarantined" || sourceFilter === "skipped") {
       setSourceFilter("all");
     }
   };
 
-  const handleSelectSourceFilter = (src: "all" | "rule" | "ai" | "manual" | "review" | "duplicate") => {
+  const handleSelectSourceFilter = (src: "all" | "rule" | "ai" | "manual" | "review" | "quarantined" | "skipped") => {
     setSourceFilter(src);
     if (src === "review") {
       const reviewFolder = view.folders.find(isReviewFolder);
       setSelectedFolderID(reviewFolder ? reviewFolder.id : "all");
       return;
     }
-    if (src === "duplicate") {
-      const dupFolder = view.folders.find(isDuplicatesFolder);
-      setSelectedFolderID(dupFolder ? dupFolder.id : "all");
+    if (src === "quarantined" || src === "skipped") {
+      const folder = view.folders.find(src === "quarantined" ? isQuarantinedFolder : isSkippedFolder);
+      setSelectedFolderID(folder ? folder.id : "all");
       return;
     }
     const currentFolder = view.folders.find((f) => f.id === selectedFolderID);
-    if (currentFolder && (isReviewFolder(currentFolder) || isDuplicatesFolder(currentFolder))) {
+    if (currentFolder && (isReviewFolder(currentFolder) || isTriageFolder(currentFolder))) {
       setSelectedFolderID("all");
     }
   };
@@ -204,7 +205,7 @@ export function OrganizerSplitPane({
   useEffect(() => {
     if (selectedFolderID !== "all" && !view.folders.some((f) => f.id === selectedFolderID)) {
       setSelectedFolderID("all");
-      if (sourceFilter === "review" || sourceFilter === "duplicate") {
+      if (sourceFilter === "review" || sourceFilter === "quarantined" || sourceFilter === "skipped") {
         setSourceFilter("all");
       }
     }
@@ -458,6 +459,7 @@ export function OrganizerSplitPane({
     const visit = (pid: string) => {
       const list = (children.get(pid) || []).slice().sort((a, b) => {
         if (a.is_system !== b.is_system) return a.is_system ? 1 : -1;
+        if (a.is_system && b.is_system && a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
         return a.name.localeCompare(b.name);
       });
       for (const f of list) {
@@ -470,11 +472,11 @@ export function OrganizerSplitPane({
   }, [view.folders]);
 
   const assignableFolders = useMemo(
-    () => sortedFolders.filter((f) => !(f.is_system && f.name === "Duplicates")),
+    () => sortedFolders.filter((f) => !isTriageFolder(f)),
     [sortedFolders],
   );
   const effectiveManualTarget =
-    manualTargetFolderID === UNASSIGNED_TARGET || manualTargetFolderID === DUPLICATES_TARGET
+    manualTargetFolderID === UNASSIGNED_TARGET
       ? manualTargetFolderID
       : manualTargetFolderID && assignableFolders.some((f) => f.id === manualTargetFolderID)
       ? manualTargetFolderID
@@ -766,40 +768,16 @@ export function OrganizerSplitPane({
                     </option>
                   ))
                 )}
-                <option value={DUPLICATES_TARGET}>Duplicates</option>
+                {view.folders.filter(isTriageFolder).map((f) => <option key={f.id} value={f.id}>{f.name}{f.name === "Skipped" ? " (virtual only)" : ""}</option>)}
                 {assignableFolders.filter(isReviewFolder).map((f) => (
                   <option key={f.id} value={f.id}>{f.rel_path || f.name}</option>
                 ))}
               </select>
-              {effectiveManualTarget === DUPLICATES_TARGET ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={manualBusy || selectedItems.length === 0}
-                    onClick={() => void handleTriageSelectedDuplicates("skip_on_apply")}
-                    className="rounded bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    Skip
-                  </button>
-                  <button
-                    type="button"
-                    disabled={manualBusy || selectedItems.length === 0}
-                    onClick={() => void handleTriageSelectedDuplicates("quarantine")}
-                    className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
-                  >
-                    Quarantine
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  disabled={manualBusy || !effectiveManualTarget}
-                  onClick={() => void handleAssignSelectedManual()}
-                  className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  {manualBusy ? "Assigning..." : effectiveManualTarget === UNASSIGNED_TARGET ? "Set Unassigned" : "Assign Manually"}
-                </button>
-              )}
+              <button type="button" disabled={manualBusy || selectedItems.length === 0} onClick={() => void handleTriageSelectedDuplicates("skip_on_apply")} className="rounded bg-indigo-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">Skip</button>
+              <button type="button" disabled={manualBusy || selectedItems.length === 0} onClick={() => void handleTriageSelectedDuplicates("quarantine")} className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">Quarantine</button>
+              <button type="button" disabled={manualBusy || !effectiveManualTarget} onClick={() => void handleAssignSelectedManual()} className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">
+                {manualBusy ? "Assigning..." : effectiveManualTarget === UNASSIGNED_TARGET ? "Set Unassigned" : "Assign Manually"}
+              </button>
               <button
                 type="button"
                 disabled={manualBusy || filteredItems.every((item) => selectedManualIDs.includes(item.media_id))}
@@ -862,20 +840,18 @@ export function OrganizerSplitPane({
 
           {sortedFolders.map((f) => {
             const active = selectedFolderID === f.id;
-            const isDuplicatesBucket = f.is_system && f.name === "Duplicates";
-            const isDrop = !isDuplicatesBucket && dropTargetID === f.id;
+            const isTriageBucket = isTriageFolder(f);
+            const isDrop = dropTargetID === f.id;
             const folderRules = rulesByFolder.get(f.id) || [];
             return (
               <div
                 key={f.id}
                 onDragOver={(e) => {
-                  if (isDuplicatesBucket) return;
                   e.preventDefault();
                   setDropTargetID(f.id);
                 }}
                 onDragLeave={() => setDropTargetID(null)}
                 onDrop={(e) => {
-                  if (isDuplicatesBucket) return;
                   e.preventDefault();
                   setDropTargetID(null);
                   const mid = draggedMediaID || e.dataTransfer.getData("text/plain");
@@ -900,10 +876,11 @@ export function OrganizerSplitPane({
                 >
                   <Folder
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      isDuplicatesBucket ? "text-rose-400" : f.is_system ? "text-amber-400" : "text-indigo-400"
+                      isTriageBucket ? (f.name === "Skipped" ? "text-indigo-300" : "text-amber-300") : f.is_system ? "text-amber-400" : "text-indigo-400"
                     }`}
                   />
                   <span className="truncate font-medium">{f.name}</span>
+                  {f.name === "Skipped" && f.is_system && <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-indigo-200">virtual only</span>}
                   {f.seed_count > 0 && (
                     <span
                       title={`${f.seed_count} manual file(s) (also used as visual guides in Method 2)`}
@@ -966,7 +943,7 @@ export function OrganizerSplitPane({
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
         <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/40 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(["all", "rule", "ai", "manual", "review", "duplicate"] as const)
+            {(["all", "rule", "ai", "manual", "review", "quarantined", "skipped"] as const)
               .map((src) => (
                 <button
                   key={src}
@@ -975,7 +952,7 @@ export function OrganizerSplitPane({
                     sourceFilter === src ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                   }`}
                 >
-                  {src === "review" ? "Review" : src === "duplicate" ? "Duplicates" : src}{" "}
+                  {src === "review" ? "Review" : src === "quarantined" ? "Quarantined" : src === "skipped" ? "Skipped" : src}{" "}
                   <span className="opacity-75">
                     ({src === "all" ? view.total_items : view.by_source[src] || 0})
                   </span>
@@ -1340,6 +1317,8 @@ const SOURCE_BADGE_COLORS: Record<string, string> = {
   manual: "bg-emerald-600 text-white",
   review: "bg-amber-600 text-white",
   duplicate: "bg-rose-600 text-white",
+  quarantined: "bg-amber-600 text-white",
+  skipped: "bg-indigo-600 text-white",
 };
 
 function MediaCard({
@@ -1361,7 +1340,7 @@ function MediaCard({
   onDragStart: () => void;
   onDragEnd: () => void;
 }) {
-  const isDuplicate = item.source === "duplicate";
+  const isDuplicate = Boolean(item.duplicate_of_filename && item.duplicate_of_media_id !== item.media_id);
   const hasDuplicateLineage = Boolean(
     item.duplicate_of_filename && item.duplicate_of_media_id !== item.media_id,
   );
@@ -1402,9 +1381,9 @@ function MediaCard({
             {item.source}
           </span>
         )}
-        {(item.skip_on_apply || item.duplicate_decision === "quarantine") && (
+        {(item.skip_on_apply || item.duplicate_decision === "quarantine" || item.source === "quarantined") && (
           <span className="absolute right-2 top-2 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            {item.skip_on_apply ? "Skipped" : "Quarantined"}
+            {item.skip_on_apply || item.source === "skipped" ? "Skipped" : "Quarantined"}
           </span>
         )}
         {item.source === "ai" && (

@@ -372,7 +372,7 @@ export function DryRunAndHistoryModal({
               {(plan.total_files > 0 || !appliedResult) && (
                 <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-3 lg:grid-cols-6">
                   <StatBox label="Media Files" value={String(plan.total_files)} />
-                  <StatBox label="Duplicates" value={String(plan.quarantine_count)} highlight={plan.quarantine_count > 0} />
+                  <StatBox label="Quarantined" value={String(plan.quarantine_count)} highlight={plan.quarantine_count > 0} />
                   <StatBox label="Skipped" value={String(plan.skipped_count)} />
                   <StatBox label="Companions (.xmp/.aae)" value={String(plan.total_companions)} />
                   <StatBox label="Total Size" value={formatBytes(plan.total_bytes)} />

@@ -375,7 +375,7 @@ func (s *Service) CreateWorkspace(req CreateWorkspaceRequest) (WorkspaceDTO, err
 		return WorkspaceDTO{}, err
 	}
 	_, _ = s.repo.EnsureReviewFolder(s.bgCtx(), created.ID)
-	_, _ = s.repo.EnsureDuplicatesFolder(s.bgCtx(), created.ID)
+	_, _ = s.repo.EnsureQuarantinedFolder(s.bgCtx(), created.ID)
 	return workspaceToDTO(created), nil
 }
 
@@ -689,7 +689,7 @@ func (s *Service) SetDuplicateMemberDecision(groupID, mediaID, decision string) 
 
 // SetDuplicateDecisionForMedia queues an item for Skip or Quarantine on Apply.
 // Items without an existing duplicate membership can still be explicitly
-// routed to Duplicates or skipped by the user from Virtual Organizer.
+// routed to Quarantined or Skipped by the user from Virtual Organizer.
 func (s *Service) SetDuplicateDecisionForMedia(workspaceID, mediaID, decision string) error {
 	ctx := s.bgCtx()
 	dec := db.DuplicateDecision(decision)
@@ -714,10 +714,13 @@ func (s *Service) SetDuplicateDecisionForMedia(workspaceID, mediaID, decision st
 		return s.repo.SetDuplicateMemberDecisionByMediaID(ctx, mediaID, dec)
 	}
 	if dec == db.DecisionSkipOnApply {
-		return s.repo.SetMediaSkipOnApply(ctx, mediaID, true)
+		if err := s.repo.SetMediaSkipOnApply(ctx, mediaID, true); err != nil {
+			return err
+		}
+		return s.repo.ClearAssignment(ctx, mediaID)
 	}
 	if dec == db.DecisionQuarantine {
-		dupFolder, err := s.repo.EnsureDuplicatesFolder(ctx, workspaceID)
+		dupFolder, err := s.repo.EnsureQuarantinedFolder(ctx, workspaceID)
 		if err != nil {
 			return err
 		}
@@ -725,17 +728,23 @@ func (s *Service) SetDuplicateDecisionForMedia(workspaceID, mediaID, decision st
 		if err := s.repo.UpsertAssignments(ctx, []db.Assignment{{
 			MediaID: mediaID, WorkspaceID: workspaceID, FolderID: &folderID,
 			Source: db.SourceManual, Confidence: 1, Margin: 1,
-			IsLocked: true, ProposedRelPath: "Duplicates/" + item.Filename,
+			IsLocked: true, ProposedRelPath: "Quarantined/" + item.Filename,
 		}}, false); err != nil {
 			return err
 		}
-		return s.repo.SetMediaSkipOnApply(ctx, mediaID, false)
+		if err := s.repo.SetMediaSkipOnApply(ctx, mediaID, false); err != nil {
+			return err
+		}
+		return nil
 	}
-	return s.repo.SetMediaSkipOnApply(ctx, mediaID, false)
+	if err := s.repo.SetMediaSkipOnApply(ctx, mediaID, false); err != nil {
+		return err
+	}
+	return s.repo.ClearAssignment(ctx, mediaID)
 }
 
 // QuarantineDuplicates moves selected duplicate media items (and companion sidecars)
-// into <destination>/Duplicates/ and recomputes duplicate groups excluding quarantined files.
+// into <destination>/Quarantined/ and recomputes duplicate groups excluding quarantined files.
 func (s *Service) QuarantineDuplicates(workspaceID string, mediaIDs []string) (fsops.BatchResult, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {
@@ -782,7 +791,8 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		return WorkspaceViewDTO{}, err
 	}
 	revFolder, _ := s.repo.EnsureReviewFolder(s.bgCtx(), ws.ID)
-	dupFolder, _ := s.repo.EnsureDuplicatesFolder(s.bgCtx(), ws.ID)
+	dupFolder, _ := s.repo.EnsureQuarantinedFolder(s.bgCtx(), ws.ID)
+	skippedFolder, _ := s.repo.EnsureSkippedFolder(s.bgCtx(), ws.ID)
 	if revFolder.ID != "" {
 		_ = s.repo.ReassignNullFoldersToReview(s.bgCtx(), ws.ID, revFolder.ID)
 	}
@@ -823,21 +833,12 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		assignByMedia[a.MediaID] = a
 	}
 	duplicateDecisionByMedia := make(map[string]db.DuplicateDecision)
-	selfDuplicateByMedia := make(map[string]bool)
-	for _, it := range items {
-		if it.DuplicateOfMediaID != nil && *it.DuplicateOfMediaID == it.ID {
-			selfDuplicateByMedia[it.ID] = true
-		}
-	}
 	duplicateGroups, err := s.repo.ListDuplicateGroups(s.bgCtx(), ws.ID, "", false)
 	if err != nil {
 		return WorkspaceViewDTO{}, err
 	}
 	for _, group := range duplicateGroups {
 		for _, member := range group.Members {
-			if selfDuplicateByMedia[member.MediaID] {
-				continue
-			}
 			if member.Decision == db.DecisionSkipOnApply || member.Decision == db.DecisionQuarantine {
 				duplicateDecisionByMedia[member.MediaID] = member.Decision
 			}
@@ -866,27 +867,31 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 			a.IsSeed = false
 			staleUnlocked = append(staleUnlocked, a)
 		}
-		isSelfDuplicate := selfDuplicateByMedia[it.ID]
 		duplicateDecision := duplicateDecisionByMedia[it.ID]
-		if isSelfDuplicate {
-			duplicateDecision = db.DecisionKeep
-		} else if it.SkipOnApply {
+		if it.SkipOnApply {
 			duplicateDecision = db.DecisionSkipOnApply
 		}
-		assignedToDuplicates := a.FolderID != nil && *a.FolderID == dupFolder.ID
-		if !isSelfDuplicate && !it.SkipOnApply && assignedToDuplicates {
+		assignedToQuarantine := a.FolderID != nil && *a.FolderID == dupFolder.ID
+		if !it.SkipOnApply && assignedToQuarantine {
 			duplicateDecision = db.DecisionQuarantine
 		}
-		virtualDuplicate := !isSelfDuplicate && (it.SkipOnApply || duplicateDecision == db.DecisionQuarantine || assignedToDuplicates)
+		virtualSkipped := it.SkipOnApply
+		virtualQuarantined := !virtualSkipped && (duplicateDecision == db.DecisionQuarantine || assignedToQuarantine)
 		fid := ""
 		source := string(a.Source)
 		proposedRelPath := a.ProposedRelPath
-		if virtualDuplicate {
-			fid = dupFolder.ID
-			source = "duplicate"
-			proposedRelPath = "Duplicates/" + it.Filename
+		if virtualSkipped {
+			fid = skippedFolder.ID
+			source = "skipped"
+			proposedRelPath = ""
 			countByFolder[fid]++
-			bySource["duplicate"]++
+			bySource["skipped"]++
+		} else if virtualQuarantined {
+			fid = dupFolder.ID
+			source = "quarantined"
+			proposedRelPath = "Quarantined/" + it.Filename
+			countByFolder[fid]++
+			bySource["quarantined"]++
 		} else if a.FolderID != nil {
 			fid = *a.FolderID
 			countByFolder[fid]++
@@ -897,19 +902,19 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 				manualCountByFolder[fid]++
 			}
 		}
-		if !virtualDuplicate {
+		if !virtualSkipped && !virtualQuarantined {
 			if a.Source != "" {
 				bySource[string(a.Source)]++
 			} else {
 				bySource["unassigned"]++
 			}
 		}
-		isManualLock := !virtualDuplicate && a.IsLocked && a.Source == db.SourceManual
+		isManualLock := !virtualSkipped && !virtualQuarantined && a.IsLocked && a.Source == db.SourceManual
 		itemDTO := mediaToOrganizerDTO(
 			ws.ID, it, fid, source, proposedRelPath,
 			a.Confidence, a.Margin, a.IsSeed, isManualLock, hasEmb[it.ID],
 		)
-		itemDTO.SkipOnApply = it.SkipOnApply && !isSelfDuplicate
+		itemDTO.SkipOnApply = it.SkipOnApply
 		itemDTO.DuplicateDecision = string(duplicateDecision)
 		itemDTOs = append(itemDTOs, itemDTO)
 	}
@@ -920,9 +925,9 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		if dupFolder.ID != "" {
 			countByFolder[dupFolder.ID]++
 		}
-		bySource["duplicate"]++
+		bySource["quarantined"]++
 		itemDTO := mediaToOrganizerDTO(
-			ws.ID, q, dupFolder.ID, "duplicate", "Duplicates/"+q.Filename,
+			ws.ID, q, dupFolder.ID, "quarantined", "Quarantined/"+q.Filename,
 			1.0, 1.0, false, false, hasEmb[q.ID],
 		)
 		itemDTO.DuplicateDecision = string(db.DecisionQuarantine)
@@ -1320,8 +1325,15 @@ func (s *Service) ClassifyWorkspace(workspaceID string, req ClassifyRequest) (Wo
 // AssignManual assigns mediaID to folderID, optionally marks it as a Mode B seed,
 // updates the folder centroid, and re-scores unlocked items live.
 func (s *Service) AssignManual(workspaceID, mediaID, folderID string, markAsSeed bool, req ClassifyRequest) (WorkspaceViewDTO, error) {
-	if targetFolder, err := s.repo.GetFolder(s.bgCtx(), folderID); err == nil && targetFolder.IsSystem && targetFolder.Name == "Duplicates" {
-		return WorkspaceViewDTO{}, errors.New("app: use Duplicates Review to quarantine duplicate files")
+	if targetFolder, err := s.repo.GetFolder(s.bgCtx(), folderID); err == nil && targetFolder.IsSystem && (targetFolder.Name == "Quarantined" || targetFolder.Name == "Skipped") {
+		decision := db.DecisionQuarantine
+		if targetFolder.Name == "Skipped" {
+			decision = db.DecisionSkipOnApply
+		}
+		if err := s.SetDuplicateDecisionForMedia(workspaceID, mediaID, string(decision)); err != nil {
+			return WorkspaceViewDTO{}, err
+		}
+		return s.GetWorkspaceView(workspaceID)
 	}
 	sess, ws, err := s.getSession(workspaceID)
 	if err != nil {
@@ -1362,8 +1374,25 @@ func (s *Service) AssignManualBatch(workspaceID string, mediaIDs []string, folde
 	if target.WorkspaceID != workspaceID {
 		return WorkspaceViewDTO{}, fmt.Errorf("app: target folder is outside workspace")
 	}
-	if target.IsSystem && target.Name == "Duplicates" {
-		return WorkspaceViewDTO{}, errors.New("app: use Duplicates Review to quarantine duplicate files")
+	if target.IsSystem && (target.Name == "Quarantined" || target.Name == "Skipped") {
+		decision := db.DecisionQuarantine
+		if target.Name == "Skipped" {
+			decision = db.DecisionSkipOnApply
+		}
+		if err := s.repo.SetDuplicateMemberDecisionForMediaIDs(ctx, mediaIDs, decision); err != nil {
+			return WorkspaceViewDTO{}, err
+		}
+		for _, id := range mediaIDs {
+			if decision == db.DecisionQuarantine {
+				if err := s.SetDuplicateDecisionForMedia(workspaceID, id, string(decision)); err != nil {
+					return WorkspaceViewDTO{}, err
+				}
+			} else if err := s.repo.ClearAssignment(ctx, id); err != nil {
+				return WorkspaceViewDTO{}, err
+			}
+		}
+		s.invalidateSession(workspaceID)
+		return s.GetWorkspaceView(workspaceID)
 	}
 	items, err := s.repo.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: workspaceID, Status: db.MediaStatusActive})
 	if err != nil {

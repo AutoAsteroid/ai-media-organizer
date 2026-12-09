@@ -10,6 +10,7 @@ import (
 	"database/sql"
 
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db/repo"
 )
 
 func TestOpenFileMigrationsAndPragmas(t *testing.T) {
@@ -52,8 +53,8 @@ func TestOpenFileMigrationsAndPragmas(t *testing.T) {
 	if err := store2.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("expected 3 applied migrations, got %d", count)
+	if count != 4 {
+		t.Fatalf("expected 4 applied migrations, got %d", count)
 	}
 }
 
@@ -102,5 +103,38 @@ func TestWithTxRollbackAndVectorCodec(t *testing.T) {
 
 	if _, err := db.DecodeVector([]byte{1, 2, 3}); err == nil {
 		t.Fatal("expected error for non-4-byte-aligned vector blob")
+	}
+}
+
+func TestLegacyDuplicatesFolderMigratesToQuarantined(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "migration.db")
+	store, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := repo.New(store)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("legacy", []string{"/source"}, "/destination"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Duplicates", IsSystem: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SQL().ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = 4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	migrated, err := repo.New(store).GetFolder(ctx, legacy.ID)
+	if err != nil || migrated.Name != "Quarantined" || !migrated.IsSystem {
+		t.Fatalf("legacy folder did not preserve its ID and migrate: folder=%+v err=%v", migrated, err)
 	}
 }

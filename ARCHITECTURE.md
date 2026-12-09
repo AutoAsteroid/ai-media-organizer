@@ -11,7 +11,7 @@ Local AI Media Organizer is a cross-platform desktop application built with **Go
 
 ### Design Principles
 1. **Safety-First Staging:** Disk files are never moved, copied, or quarantined during scanning or classification. All sorting happens inside a virtual preview tree in SQLite until the user reviews the Dry-Run summary and clicks **Apply**.
-2. **Recoverability by Default:** Non-kept duplicates move to a workspace `Duplicates/` quarantine folder (not OS-deleted until the user explicitly runs **Purge Quarantine**). All disk mutations are journaled in `operations_log` across multiple undoable batches.
+2. **Recoverability by Default:** Non-kept duplicates move to a workspace `Quarantined/` folder (not OS-deleted until the user explicitly runs **Purge Quarantine**). All disk mutations are journaled in `operations_log` across multiple undoable batches.
 3. **10k–50k Scale Readiness:**
    - Disk-backed WebP/JPEG thumbnail cache served over Wails `AssetServer` HTTP handler (no base64 IPC blobs).
    - Virtualized React grid rendering (`@tanstack/react-virtual`).
@@ -134,7 +134,7 @@ All sorting evaluates into the virtual `assignments` table without touching disk
 - **Dry-Run Planner:**
   - Resolves every `active` non-existing-destination item's `proposed_rel_path` from its assigned folder path (+ rule date subfolder if configured).
   - Detects filename collisions against both existing destination files and sibling queued items; auto-renames (`IMG_001 (1).jpg`) and flags collisions in the Dry-Run summary.
-  - Also plans `Duplicates/` quarantine moves for user-marked duplicate items.
+  - Also plans `Quarantined/` quarantine moves for user-marked duplicate items.
 - **Apply Engine (`Move` default or `Copy` toggle):**
   - Creates target directories (`op_type = 'mkdir'`).
   - Executes `move` (`os.Rename`, falling back to `copy + xxhash64 verify + remove` across volumes/drives) or `copy`.
@@ -142,12 +142,12 @@ All sorting evaluates into the virtual `assignments` table without touching disk
 - **Multi-Batch Undo & Quarantine Purge:**
   - Reverts a batch's operations in reverse `seq_no` order.
   - Before reverting each file, checks that `dst_path` still exists, matches `expected_xxhash`, and `src_path` is free; if externally altered/missing/conflicted, **skips safely** and reports detailed `skipped_*` counts in the Undo summary.
-  - **Purge Quarantine:** Permanently removes (or OS-trashes) files inside `Duplicates/` for a batch/workspace and marks them `purged`.
+  - **Purge Quarantine:** Permanently removes (or OS-trashes) files inside `Quarantined/` for a batch/workspace and marks them `purged`.
 
 ### Module 6: `Wails UI` (`frontend/` + Go bindings)
 - **MVP Milestone Scope:**
   1. **Workspace Setup & Health Bar:** Source/destination pickers, optional "Index existing destination for duplicates" toggle, `ffmpeg` missing warning banner, AI sidecar status badge (`CPU` / `CUDA` / `MPS`), scan & embed progress bars.
-  2. **Duplicates Review Tab:** Exact + perceptual similarity Hamming slider, grouped comparison cards with auto-keep badges (res/size/date/path), bulk select + "Move Non-Keepers to `Duplicates`" + "Purge Quarantine".
+  2. **Duplicates Review Tab:** Exact + perceptual similarity Hamming slider, grouped comparison cards with auto-keep badges (res/size/date/path), bulk select + "Move Non-Keepers to `Quarantined`" + "Purge Quarantine".
   3. **Split-Pane Virtual Organizer (Mode A + Mode B):**
      - Left pane: Editable nested folder tree (create/rename/delete/merge, import destination tree, attach deterministic rules modal, drop seed examples).
      - Right pane: Virtualized thumbnail grid (`@tanstack/react-virtual`), filter tabs (`All`, `Rule`, `AI`, `Manual`, `Review`), live `min_confidence` & `min_margin` sliders, drag-and-drop reassignment.

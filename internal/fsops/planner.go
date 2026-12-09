@@ -94,7 +94,7 @@ type DryRunPlan struct {
 	Operations            []PlannedOp                  `json:"operations"`
 }
 
-// QuarantinePlan previews duplicate files scheduled to move into Duplicates/.
+// QuarantinePlan previews duplicate files scheduled to move into Quarantined/.
 type QuarantinePlan struct {
 	WorkspaceID     string          `json:"workspace_id"`
 	QuarantineDir   string          `json:"quarantine_dir"`
@@ -185,18 +185,12 @@ func PlanApply(
 		return DryRunPlan{}, fmt.Errorf("fsops: list duplicate triage: %w", err)
 	}
 	quarantineOnApply := make(map[string]bool)
-	selfDuplicates := make(map[string]bool)
-	for _, it := range items {
-		if it.DuplicateOfMediaID != nil && *it.DuplicateOfMediaID == it.ID {
-			selfDuplicates[it.ID] = true
-		}
-	}
 	for _, g := range duplicateGroups {
 		if len(g.Members) < 2 {
 			continue
 		}
 		for _, m := range g.Members {
-			if m.Decision == db.DecisionQuarantine && !selfDuplicates[m.MediaID] {
+			if m.Decision == db.DecisionQuarantine {
 				quarantineOnApply[m.MediaID] = true
 			}
 		}
@@ -206,7 +200,7 @@ func PlanApply(
 			continue
 		}
 		folder, ok := folderByID[*assignment.FolderID]
-		if ok && folder.IsSystem && strings.EqualFold(strings.TrimSpace(folder.Name), "Duplicates") {
+		if ok && folder.IsSystem && strings.EqualFold(strings.TrimSpace(folder.Name), "Quarantined") {
 			quarantineOnApply[mediaID] = true
 		}
 	}
@@ -225,7 +219,7 @@ func PlanApply(
 	reserved := make(map[string]struct{})
 
 	for _, it := range items {
-		if it.SkipOnApply && !selfDuplicates[it.ID] {
+		if it.SkipOnApply {
 			plan.SkippedCount++
 			continue
 		}
@@ -242,7 +236,7 @@ func PlanApply(
 
 		relPath := strings.TrimSpace(a.ProposedRelPath)
 		if quarantineOnApply[it.ID] {
-			relPath = "Duplicates/" + it.Filename
+			relPath = "Quarantined/" + it.Filename
 		}
 		if relPath == "" && a.FolderID != nil {
 			if fp, ok := folderPaths[*a.FolderID]; ok {
@@ -388,7 +382,7 @@ func PlanApply(
 }
 
 // PlanQuarantine builds a collision-free plan to move selected non-keeper
-// duplicate media items (and their companion sidecars) into <destination>/Duplicates/.
+// duplicate media items (and their companion sidecars) into <destination>/Quarantined/.
 func PlanQuarantine(
 	ctx context.Context,
 	r *repo.Repo,
@@ -407,7 +401,7 @@ func PlanQuarantine(
 		companionExts = DefaultCompanionExtensions
 	}
 
-	quarantineDir := filepath.Join(absDest, "Duplicates")
+	quarantineDir := filepath.Join(absDest, "Quarantined")
 	plan := QuarantinePlan{
 		WorkspaceID:   ws.ID,
 		QuarantineDir: quarantineDir,
@@ -445,7 +439,7 @@ func PlanQuarantine(
 			MediaID:        it.ID,
 			SrcPath:        it.SourcePath,
 			DstPath:        resolvedDst,
-			RelFolder:      "Duplicates",
+			RelFolder:      "Quarantined",
 			SizeBytes:      it.SizeBytes,
 			ExpectedXXHash: it.XXHash64,
 			CrossVolume:    isCrossVolume(it.SourcePath, resolvedDst),
