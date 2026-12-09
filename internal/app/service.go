@@ -39,15 +39,17 @@ type Service struct {
 	emit           EventEmitter
 	pickDir        DirPickerFn
 
-	mu             sync.Mutex
-	embedder       ai.Embedder
-	modelManager   ai.ModelManager
-	clusterLabeler ai.ClusterLabeler
-	setupCancel    context.CancelFunc
-	sidecarErr     string
-	sessions       map[string]*classifier.Session
-	videoKeyframes map[string]map[string][]string
-	queryVecCache  *classifier.QueryVectorCache
+	mu                 sync.Mutex
+	rankingMu          sync.Mutex
+	visualQualityCache map[string]cachedVisualQuality
+	embedder           ai.Embedder
+	modelManager       ai.ModelManager
+	clusterLabeler     ai.ClusterLabeler
+	setupCancel        context.CancelFunc
+	sidecarErr         string
+	sessions           map[string]*classifier.Session
+	videoKeyframes     map[string]map[string][]string
+	queryVecCache      *classifier.QueryVectorCache
 }
 
 // ServiceConfig configures Service dependencies.
@@ -664,7 +666,7 @@ func (s *Service) SetDuplicateKeepRule(workspaceID, rule string) error {
 		if len(candidates) == 0 {
 			continue
 		}
-		keeper, err := chooseDuplicateKeeper(rule, candidates)
+		keeper, err := s.chooseDuplicateKeeper(rule, candidates)
 		if err != nil {
 			return err
 		}

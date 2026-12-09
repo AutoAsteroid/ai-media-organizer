@@ -28,6 +28,11 @@ type visualSignals struct {
 	sharpness               float64
 }
 
+type cachedVisualQuality struct {
+	fingerprint string
+	signals     visualSignals
+}
+
 func visualQualityScore(s visualSignals) float64 {
 	score := 0.0
 	if s.cameraEXIFFields > 0 {
@@ -55,6 +60,42 @@ func visualQualityScore(s visualSignals) float64 {
 	return score
 }
 
+func (s *Service) duplicateVisualSignals(item db.MediaItem) visualSignals {
+	fingerprint := visualQualityFingerprint(item)
+	s.rankingMu.Lock()
+	if cached, ok := s.visualQualityCache[item.ID]; ok && cached.fingerprint == fingerprint {
+		s.rankingMu.Unlock()
+		return cached.signals
+	}
+	s.rankingMu.Unlock()
+	signals := duplicateVisualSignals(item)
+	s.rankingMu.Lock()
+	if s.visualQualityCache == nil {
+		s.visualQualityCache = make(map[string]cachedVisualQuality)
+	}
+	s.visualQualityCache[item.ID] = cachedVisualQuality{fingerprint: fingerprint, signals: signals}
+	s.rankingMu.Unlock()
+	return signals
+}
+
+func visualQualityFingerprint(item db.MediaItem) string {
+	sourceStamp, thumbStamp := "missing", "missing"
+	if info, err := os.Stat(item.SourcePath); err == nil {
+		sourceStamp = fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+	}
+	if info, err := os.Stat(item.ThumbPath); err == nil {
+		thumbStamp = fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+	}
+	return fmt.Sprintf("%s|%d|%s|%d|%d|%s|%s", item.SourcePath, item.SizeBytes, item.Filename, intValue(item.Width), intValue(item.Height), sourceStamp, thumbStamp)
+}
+
+func intValue(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
 func duplicateVisualSignals(item db.MediaItem) visualSignals {
 	s := visualSignals{screenshot: strings.Contains(strings.ToLower(item.Filename), "screenshot"), bpp: 0}
 	area := int64(0)
@@ -69,7 +110,13 @@ func duplicateVisualSignals(item db.MediaItem) visualSignals {
 	if strings.EqualFold(item.Extension, ".png") && exifFields == 0 {
 		s.zeroEXIFPNG = true
 	}
-	f, err := os.Open(item.SourcePath)
+	// Thumbnails are already downsampled during scanning. Decode those for
+	// sharpness analysis instead of decoding a multi-megapixel original and
+	// only then shrinking it to a 64px grid.
+	if item.ThumbPath == "" {
+		return s
+	}
+	f, err := os.Open(item.ThumbPath)
 	if err != nil {
 		return s
 	}
@@ -138,7 +185,7 @@ func cameraEXIFFieldCount(path string) int {
 	return count
 }
 
-func chooseDuplicateKeeper(rule string, members []db.MediaItem) (string, error) {
+func (s *Service) chooseDuplicateKeeper(rule string, members []db.MediaItem) (string, error) {
 	if rule != KeepRuleBestVisualQuality && rule != KeepRuleHighestResolution {
 		return "", fmt.Errorf("app: unknown keep rule %q", rule)
 	}
@@ -147,7 +194,7 @@ func chooseDuplicateKeeper(rule string, members []db.MediaItem) (string, error) 
 	}
 	signals := make(map[string]visualSignals, len(members))
 	for _, item := range members {
-		signals[item.ID] = duplicateVisualSignals(item)
+		signals[item.ID] = s.duplicateVisualSignals(item)
 	}
 	return chooseBestVisualQuality(members, signals), nil
 }
