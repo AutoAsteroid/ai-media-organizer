@@ -74,7 +74,9 @@ interface WailsServiceBinding {
   FindSimilarWithMinScore(workspaceID: string, mediaID: string, limit: number, minScore: number): Promise<SemanticSearchResultDTO[]>;
   GetSearchSuggestions(workspaceID: string): Promise<string[]>;
   PreviewBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<BatchRenamePreview>;
-  ApplyBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<BatchResult>;
+  StageBatchRename(workspaceID: string, req: RenamePatternRequest): Promise<number>;
+  ClearStagedRenames(workspaceID: string): Promise<void>;
+  GetStagedRenameCount(workspaceID: string): Promise<number>;
   GetTimeline(workspaceID: string, gapHours: number, includeResolved: boolean): Promise<TimelineClusterDTO[]>;
   RenameTimelineCluster(workspaceID: string, clusterID: string, title: string): Promise<void>;
   AssignTimelineCluster(workspaceID: string, mediaIDs: string[], folderID: string, newFolderName: string): Promise<WorkspaceViewDTO>;

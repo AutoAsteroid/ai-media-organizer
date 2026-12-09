@@ -234,11 +234,12 @@ func ExecuteBatchRename(
 	}
 
 	batch, err := r.CreateBatch(ctx, db.ApplyBatch{
-		WorkspaceID: ws.ID,
-		BatchType:   db.BatchTypeApply,
-		ApplyMode:   string(db.ApplyModeMove),
-		Status:      db.BatchStatusInProgress,
-		TotalOps:    len(actionable),
+		WorkspaceID:    ws.ID,
+		BatchType:      db.BatchTypeApply,
+		ApplyMode:      string(db.ApplyModeMove),
+		OperationLabel: "rename",
+		Status:         db.BatchStatusInProgress,
+		TotalOps:       len(actionable),
 	})
 	if err != nil {
 		return BatchResult{}, fmt.Errorf("fsops: create rename batch: %w", err)

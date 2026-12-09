@@ -89,7 +89,7 @@ func (r *Repo) UpsertMediaItems(ctx context.Context, items []db.MediaItem) error
 // GetMediaItem fetches a single media item by ID.
 func (r *Repo) GetMediaItem(ctx context.Context, id string) (db.MediaItem, error) {
 	row := r.sql.QueryRowContext(ctx, `
-		SELECT id, workspace_id, source_path, filename, extension, media_type,
+		SELECT id, workspace_id, source_path, filename, target_filename, extension, media_type,
 		       is_destination_existing, size_bytes, width, height, duration_ms,
 		       xxhash64, phash64, dhash64, exif_taken_at, file_created_at,
 		       file_modified_at, thumb_path, status, scan_error,
@@ -122,7 +122,7 @@ func (r *Repo) ListMediaItems(ctx context.Context, filter db.MediaFilter) ([]db.
 	}
 
 	query := `
-		SELECT id, workspace_id, source_path, filename, extension, media_type,
+		SELECT id, workspace_id, source_path, filename, target_filename, extension, media_type,
 		       is_destination_existing, size_bytes, width, height, duration_ms,
 		       xxhash64, phash64, dhash64, exif_taken_at, file_created_at,
 		       file_modified_at, thumb_path, status, scan_error,
@@ -155,6 +155,63 @@ func (r *Repo) ListMediaItems(ctx context.Context, filter db.MediaFilter) ([]db.
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// ReplaceStagedRenames atomically replaces the workspace's virtual rename plan.
+// It only updates SQLite metadata and never touches files on disk.
+func (r *Repo) ReplaceStagedRenames(ctx context.Context, workspaceID string, names map[string]string) error {
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		now := formatTime(time.Now().UTC())
+		if _, err := tx.ExecContext(ctx, `UPDATE media_items SET target_filename = '', updated_at = ? WHERE workspace_id = ?`, now, workspaceID); err != nil {
+			return fmt.Errorf("repo: clear staged rename plan: %w", err)
+		}
+		stmt, err := tx.PrepareContext(ctx, `UPDATE media_items SET target_filename = ?, updated_at = ? WHERE workspace_id = ? AND id = ? AND status = 'active'`)
+		if err != nil {
+			return fmt.Errorf("repo: prepare staged rename update: %w", err)
+		}
+		defer stmt.Close()
+		for mediaID, filename := range names {
+			if filename == "" || filepath.Base(filename) != filename || filename == "." || filename == ".." {
+				return fmt.Errorf("repo: invalid staged filename %q", filename)
+			}
+			res, err := stmt.ExecContext(ctx, filename, now, workspaceID, mediaID)
+			if err != nil {
+				return fmt.Errorf("repo: stage rename for media %q: %w", mediaID, err)
+			}
+			if err := requireOneRow(res); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ClearStagedRenames removes the workspace's virtual rename plan without disk changes.
+func (r *Repo) ClearStagedRenames(ctx context.Context, workspaceID string) error {
+	_, err := r.sql.ExecContext(ctx, `UPDATE media_items SET target_filename = '', updated_at = ? WHERE workspace_id = ? AND target_filename != ''`, formatTime(time.Now().UTC()), workspaceID)
+	if err != nil {
+		return fmt.Errorf("repo: clear staged renames: %w", err)
+	}
+	return nil
+}
+
+// CountStagedRenames returns the number of active items with a virtual target filename.
+func (r *Repo) CountStagedRenames(ctx context.Context, workspaceID string) (int, error) {
+	var count int
+	err := r.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items WHERE workspace_id = ? AND status = 'active' AND target_filename != '' AND target_filename != filename`, workspaceID).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("repo: count staged renames: %w", err)
+	}
+	return count, nil
+}
+
+// SetMediaTargetFilename records the final applied virtual target for undo/reapply.
+func (r *Repo) SetMediaTargetFilename(ctx context.Context, mediaID, filename string) error {
+	res, err := r.sql.ExecContext(ctx, `UPDATE media_items SET target_filename = ?, updated_at = ? WHERE id = ?`, filename, formatTime(time.Now().UTC()), mediaID)
+	if err != nil {
+		return fmt.Errorf("repo: update target filename: %w", err)
+	}
+	return requireOneRow(res)
 }
 
 // UpdateMediaStatus updates the lifecycle status of a media item.
@@ -329,7 +386,7 @@ func scanMediaItem(r rowScanner) (db.MediaItem, error) {
 	var exifAt, fileCreatedAt, thumbPath, scanErr, dupOfID sql.NullString
 
 	err := r.Scan(
-		&it.ID, &it.WorkspaceID, &it.SourcePath, &it.Filename, &it.Extension, &mediaType,
+		&it.ID, &it.WorkspaceID, &it.SourcePath, &it.Filename, &it.TargetFilename, &it.Extension, &mediaType,
 		&isDest, &it.SizeBytes, &width, &height, &durationMs,
 		&it.XXHash64, &phash, &dhash, &exifAt, &fileCreatedAt,
 		&fileModStr, &thumbPath, &status, &scanErr,

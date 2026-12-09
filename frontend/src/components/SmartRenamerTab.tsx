@@ -63,6 +63,7 @@ export function SmartRenamerTab({
   const [preview, setPreview] = useState<BatchRenamePreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [stagedCount, setStagedCount] = useState(0);
   const [error, setError] = useState("");
   const [applyMessage, setApplyMessage] = useState("");
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
@@ -90,6 +91,8 @@ export function SmartRenamerTab({
     setError("");
     setApplyMessage("");
     setPreviewIndex(null);
+    setStagedCount(0);
+    void backend().GetStagedRenameCount(workspace.id).then(setStagedCount).catch((e) => setError(String(e)));
   }, [workspace.id]);
 
   const previewItems = useMemo<PreviewMediaItem[]>(
@@ -175,27 +178,35 @@ export function SmartRenamerTab({
     });
   };
 
-  const handleApplyRename = async () => {
+  const handleStageRenames = async () => {
     if (!preview || preview.rename_count === 0) return;
     setApplying(true);
     setError("");
     setApplyMessage("");
     try {
-      const res = await backend().ApplyBatchRename(workspace.id, currentReq);
-      if (res.failed > 0) {
-        const firstErr = res.errors?.[0]?.error || "some files could not be renamed";
-        setError(
-          `Renamed ${res.succeeded} file/sidecar operation(s), ${res.failed} failed (${firstErr}). Batch #${res.batch.ID.slice(0, 8)} logged.`,
-        );
-      } else {
-        setApplyMessage(
-          `Applied Batch #${res.batch.ID.slice(0, 8)}: renamed ${res.succeeded} file/companion operation(s) cleanly on disk. Use Undo anytime to revert.`,
-        );
-      }
+      const count = await backend().StageBatchRename(workspace.id, currentReq);
+      setStagedCount(count);
+      setApplyMessage(`Virtual Preview updated: staged ${count} rename(s) (no disk changes yet).`);
       onRefresh();
       await fetchPreview(currentReq);
     } catch (e) {
       setError(`Rename failed: ${String(e)}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleClearStagedRenames = async () => {
+    setApplying(true);
+    setError("");
+    setApplyMessage("");
+    try {
+      await backend().ClearStagedRenames(workspace.id);
+      setStagedCount(0);
+      setApplyMessage(`Virtual Preview updated: cleared ${stagedCount} staged rename(s) (no disk changes).`);
+      onRefresh();
+    } catch (e) {
+      setError(`Could not clear staged renames: ${String(e)}`);
     } finally {
       setApplying(false);
     }
@@ -236,12 +247,12 @@ export function SmartRenamerTab({
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-700/60 bg-amber-950/35 px-2.5 py-1 text-[11px] font-medium text-amber-200">
               <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-              Preview Only — No files renamed on disk until you click Apply Rename
+              Preview Only — No files renamed on disk until you click Review &amp; Apply to Disk
             </span>
             <button
               type="button"
               disabled={applying || loading || renameCount === 0}
-              onClick={() => void handleApplyRename()}
+              onClick={() => void handleStageRenames()}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {applying ? (
@@ -249,8 +260,14 @@ export function SmartRenamerTab({
               ) : (
                 <PenLine className="h-3.5 w-3.5" />
               )}
-              {applying ? "Renaming..." : `Apply Rename (${renameCount} files)`}
+              {applying ? "Updating Preview..." : "Stage Renames in Virtual Preview"}
             </button>
+            {stagedCount > 0 && <button
+              type="button"
+              disabled={applying}
+              onClick={() => void handleClearStagedRenames()}
+              className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >Clear Staged Renames</button>}
           </div>
         </div>
 

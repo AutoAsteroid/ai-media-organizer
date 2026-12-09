@@ -105,7 +105,7 @@ export function DryRunAndHistoryModal({
       setAppliedResult(res);
       if (res.failed > 0) {
         setMessageTone("error");
-        setMessage(`Applied ${res.succeeded} file/companion operation(s) (${res.failed} failed). Batch ${res.batch.ID.slice(0, 8)} logged.`);
+        setMessage(`Applied ${res.primary_succeeded} file(s) (+ ${res.sidecar_succeeded} sidecar(s)); ${res.failed} operation(s) failed. Batch ${res.batch.ID.slice(0, 8)} logged.`);
       } else {
         setMessage("");
       }
@@ -250,7 +250,7 @@ export function DryRunAndHistoryModal({
                         Apply Complete — Batch #{appliedResult.batch.ID.slice(0, 8)}
                       </p>
                       <p className="mt-0.5 text-emerald-200/80">
-                        Saved {appliedResult.succeeded} file/companion operation(s) cleanly to disk.
+                        {appliedResult.batch.operation_label?.includes("rename") ? (appliedResult.batch.ApplyMode === "move" ? "Moved/renamed" : "Copied/renamed") : appliedResult.batch.ApplyMode === "move" ? "Moved" : "Copied"} {appliedResult.primary_succeeded} file(s) (+ {appliedResult.sidecar_succeeded} sidecar(s)) cleanly on disk.
                       </p>
                     </div>
                   </div>
@@ -477,8 +477,8 @@ export function DryRunAndHistoryModal({
                       <div className="flex items-center justify-between gap-3">
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="font-semibold uppercase text-white">{b.BatchType}</span>
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{b.ApplyMode}</span>
+                            <span className="font-semibold uppercase text-white">{b.operation_label || b.BatchType}</span>
+                            {!b.operation_label && <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{b.ApplyMode}</span>}
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
                                 b.Status === "undone"

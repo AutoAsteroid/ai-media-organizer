@@ -130,6 +130,7 @@ type SaveRuleRequest struct {
 type OrganizerItemDTO struct {
 	MediaID                string  `json:"media_id"`
 	Filename               string  `json:"filename"`
+	TargetFilename         string  `json:"target_filename"`
 	Extension              string  `json:"extension"`
 	SourcePath             string  `json:"source_path"`
 	MediaType              string  `json:"media_type"`

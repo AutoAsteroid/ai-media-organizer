@@ -838,7 +838,7 @@ func TestServiceSearchSemanticAndFindSimilar(t *testing.T) {
 	}
 }
 
-func TestServicePreviewAndApplyBatchRenameWithCachedTagAndUndo(t *testing.T) {
+func TestServiceStagesRenamesWithoutDiskChangesThenAppliesAndUndoes(t *testing.T) {
 	store, err := db.OpenMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -899,15 +899,55 @@ func TestServicePreviewAndApplyBatchRenameWithCachedTagAndUndo(t *testing.T) {
 		t.Fatalf("expected resolved cached AI tag, got %+v", prev.Rows[0])
 	}
 
-	batchRes, err := svc.ApplyBatchRename(ws.ID, req)
+	folder, err := svc.CreateFolder(ws.ID, "", "Events", "")
 	if err != nil {
-		t.Fatalf("ApplyBatchRename: %v", err)
+		t.Fatalf("CreateFolder: %v", err)
 	}
-	if batchRes.Failed != 0 || batchRes.Succeeded != 2 {
-		t.Fatalf("expected 2 ops (image + .xmp), got %+v", batchRes)
+	if _, err := svc.AssignManualBatch(ws.ID, []string{prev.Rows[0].MediaID}, folder.ID); err != nil {
+		t.Fatalf("AssignManualBatch: %v", err)
 	}
 
-	// Ensure UndoBatch reverts the rename batch via Batch Undo History cleanly.
+	staged, err := svc.StageBatchRename(ws.ID, req)
+	if err != nil || staged != 1 {
+		t.Fatalf("StageBatchRename: count=%d err=%v", staged, err)
+	}
+	if _, err := os.Stat(imgPath); err != nil {
+		t.Fatalf("staging must leave the source image in place: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(srcDir, prev.Rows[0].NewName)); !os.IsNotExist(err) {
+		t.Fatalf("staging must not create renamed source file, stat err=%v", err)
+	}
+	batches, err := svc.ListBatches(ws.ID)
+	if err != nil || len(batches) != 0 {
+		t.Fatalf("staging must not create an apply batch, batches=%+v err=%v", batches, err)
+	}
+	view, err := svc.GetWorkspaceView(ws.ID)
+	if err != nil || len(view.Items) != 1 || view.Items[0].TargetFilename != prev.Rows[0].NewName {
+		t.Fatalf("workspace view should expose the staged filename, view=%+v err=%v", view, err)
+	}
+
+	plan, err := svc.PlanApply(ws.ID, "move", false)
+	if err != nil || plan.TotalFiles != 1 || plan.RenameCount != 1 || filepath.Base(plan.Operations[0].DstPath) != prev.Rows[0].NewName {
+		t.Fatalf("expected unified apply plan to include staged target filename, plan=%+v err=%v", plan, err)
+	}
+
+	batchRes, err := svc.ExecuteApply(ws.ID, "move", false)
+	if err != nil {
+		t.Fatalf("ExecuteApply: %v", err)
+	}
+	if batchRes.Failed != 0 || batchRes.PrimarySucceeded != 1 || batchRes.SidecarSucceeded != 1 {
+		t.Fatalf("expected one primary and one sidecar operation, got %+v", batchRes)
+	}
+	newImgPath := filepath.Join(dstDir, "Events", prev.Rows[0].NewName)
+	newXMPPath := filepath.Join(dstDir, "Events", strings.TrimSuffix(prev.Rows[0].NewName, filepath.Ext(prev.Rows[0].NewName))+".xmp")
+	if _, err := os.Stat(newImgPath); err != nil {
+		t.Fatalf("Review & Apply should write renamed image to its assigned folder: %v", err)
+	}
+	if _, err := os.Stat(newXMPPath); err != nil {
+		t.Fatalf("Review & Apply should move the companion sidecar with the renamed image: %v", err)
+	}
+
+	// Undo restores original source names and paths as a single unified batch.
 	undoSum, err := svc.UndoBatch(ws.ID, batchRes.Batch.ID)
 	if err != nil {
 		t.Fatalf("UndoBatch: %v", err)
@@ -920,5 +960,12 @@ func TestServicePreviewAndApplyBatchRenameWithCachedTagAndUndo(t *testing.T) {
 	}
 	if _, err := os.Stat(xmpPath); err != nil {
 		t.Fatalf("expected original xmp restored after undo: %v", err)
+	}
+	if _, err := os.Stat(newImgPath); !os.IsNotExist(err) {
+		t.Fatalf("undo should remove renamed destination image, stat err=%v", err)
+	}
+	view, err = svc.GetWorkspaceView(ws.ID)
+	if err != nil || len(view.Items) != 1 || view.Items[0].Filename != filepath.Base(imgPath) || view.Items[0].SourcePath != imgPath || view.Items[0].TargetFilename != prev.Rows[0].NewName {
+		t.Fatalf("undo should restore original virtual path/name while retaining the staged rename, view=%+v err=%v", view, err)
 	}
 }

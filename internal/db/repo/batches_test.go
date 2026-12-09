@@ -25,10 +25,11 @@ func TestBatchesAndCompanionOperationLogs(t *testing.T) {
 	}
 
 	batch, err := r.CreateBatch(ctx, db.ApplyBatch{
-		WorkspaceID: ws.ID,
-		BatchType:   db.BatchTypeApply,
-		ApplyMode:   "move",
-		TotalOps:    2,
+		WorkspaceID:    ws.ID,
+		BatchType:      db.BatchTypeApply,
+		ApplyMode:      "move",
+		OperationLabel: "rename",
+		TotalOps:       2,
 	})
 	if err != nil {
 		t.Fatalf("CreateBatch: %v", err)
@@ -61,7 +62,7 @@ func TestBatchesAndCompanionOperationLogs(t *testing.T) {
 	}
 
 	gotBatch, err := r.GetBatch(ctx, batch.ID)
-	if err != nil || gotBatch.Status != db.BatchStatusPartial || gotBatch.UndoneAt == nil {
+	if err != nil || gotBatch.Status != db.BatchStatusPartial || gotBatch.UndoneAt == nil || gotBatch.OperationLabel != "rename" {
 		t.Fatalf("unexpected batch after update: %+v err=%v", gotBatch, err)
 	}
 	if len(gotBatch.TopErrors) != 1 || gotBatch.TopErrors[0].Message != "companion missing" || gotBatch.TopErrors[0].Count != 1 {
@@ -69,7 +70,7 @@ func TestBatchesAndCompanionOperationLogs(t *testing.T) {
 	}
 
 	batches, err := r.ListBatches(ctx, ws.ID)
-	if err != nil || len(batches) != 1 || len(batches[0].TopErrors) != 1 {
+	if err != nil || len(batches) != 1 || len(batches[0].TopErrors) != 1 || batches[0].OperationLabel != "rename" {
 		t.Fatalf("unexpected ListBatches: %+v err=%v", batches, err)
 	}
 }

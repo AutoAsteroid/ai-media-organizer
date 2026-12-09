@@ -1020,6 +1020,7 @@ func mediaToOrganizerDTO(
 	return OrganizerItemDTO{
 		MediaID:                it.ID,
 		Filename:               it.Filename,
+		TargetFilename:         it.TargetFilename,
 		Extension:              it.Extension,
 		SourcePath:             it.SourcePath,
 		MediaType:              string(it.MediaType),
@@ -1822,24 +1823,46 @@ func (s *Service) PreviewBatchRename(workspaceID string, req fsops.RenamePattern
 	return preview, nil
 }
 
-// ApplyBatchRename executes planned in-place file and companion (.xmp/.aae) renames cleanly,
-// keeps SQLite media_items and assignments paths synchronized, and logs into Batch Undo History.
-func (s *Service) ApplyBatchRename(workspaceID string, req fsops.RenamePatternRequest) (fsops.BatchResult, error) {
+// StageBatchRename updates the virtual target filenames for a workspace without
+// performing any disk operations or creating an apply batch.
+func (s *Service) StageBatchRename(workspaceID string, req fsops.RenamePatternRequest) (int, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {
-		return fsops.BatchResult{}, err
+		return 0, err
 	}
 	tagMap := s.resolveRenameTags(ws, req.Pattern)
-	res, err := fsops.ExecuteBatchRename(s.bgCtx(), s.repo, ws, req, fsops.PlanRenameOptions{
+	preview, err := fsops.PlanBatchRename(s.bgCtx(), s.repo, ws, req, fsops.PlanRenameOptions{
 		TagByMedia: tagMap,
-	}, func(p fsops.ExecProgress) {
-		s.emit("apply:progress", p)
 	})
 	if err != nil {
-		return res, err
+		return 0, err
 	}
-	s.invalidateSession(ws.ID)
-	return res, nil
+	names := make(map[string]string, preview.RenameCount)
+	for _, row := range preview.Rows {
+		if row.Status == "ready" || row.Status == "collision_resolved" {
+			names[row.MediaID] = row.NewName
+		}
+	}
+	if err := s.repo.ReplaceStagedRenames(s.bgCtx(), ws.ID, names); err != nil {
+		return 0, err
+	}
+	return len(names), nil
+}
+
+// ClearStagedRenames clears virtual rename targets without touching the filesystem.
+func (s *Service) ClearStagedRenames(workspaceID string) error {
+	if _, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID); err != nil {
+		return err
+	}
+	return s.repo.ClearStagedRenames(s.bgCtx(), workspaceID)
+}
+
+// GetStagedRenameCount returns the current virtual rename plan size.
+func (s *Service) GetStagedRenameCount(workspaceID string) (int, error) {
+	if _, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID); err != nil {
+		return 0, err
+	}
+	return s.repo.CountStagedRenames(s.bgCtx(), workspaceID)
 }
 
 func (s *Service) getSession(workspaceID string) (*classifier.Session, db.Workspace, error) {

@@ -23,10 +23,10 @@ func (r *Repo) CreateBatch(ctx context.Context, b db.ApplyBatch) (db.ApplyBatch,
 
 	_, err := r.sql.ExecContext(ctx, `
 		INSERT INTO apply_batches (
-			id, workspace_id, batch_type, apply_mode, status,
+			id, workspace_id, batch_type, apply_mode, operation_label, status,
 			total_ops, succeeded_ops, failed_ops, created_at, undone_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		b.ID, b.WorkspaceID, string(b.BatchType), b.ApplyMode, string(b.Status),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.WorkspaceID, string(b.BatchType), b.ApplyMode, b.OperationLabel, string(b.Status),
 		b.TotalOps, b.SucceededOps, b.FailedOps, formatTime(b.CreatedAt), formatTimePtr(b.UndoneAt),
 	)
 	if err != nil {
@@ -38,7 +38,7 @@ func (r *Repo) CreateBatch(ctx context.Context, b db.ApplyBatch) (db.ApplyBatch,
 // GetBatch fetches a single apply batch by ID, including its top distinct error summaries.
 func (r *Repo) GetBatch(ctx context.Context, batchID string) (db.ApplyBatch, error) {
 	row := r.sql.QueryRowContext(ctx, `
-		SELECT id, workspace_id, batch_type, apply_mode, status,
+		SELECT id, workspace_id, batch_type, apply_mode, operation_label, status,
 		       total_ops, succeeded_ops, failed_ops, created_at, undone_at
 		FROM apply_batches WHERE id = ?`, batchID)
 	b, err := scanBatch(row)
@@ -57,7 +57,7 @@ func (r *Repo) GetBatch(ctx context.Context, batchID string) (db.ApplyBatch, err
 // can display a multi-batch Undo stack alongside top distinct operation errors.
 func (r *Repo) ListBatches(ctx context.Context, workspaceID string) ([]db.ApplyBatch, error) {
 	rows, err := r.sql.QueryContext(ctx, `
-		SELECT id, workspace_id, batch_type, apply_mode, status,
+		SELECT id, workspace_id, batch_type, apply_mode, operation_label, status,
 		       total_ops, succeeded_ops, failed_ops, created_at, undone_at
 		FROM apply_batches
 		WHERE workspace_id = ?
@@ -237,7 +237,7 @@ func scanBatch(r rowScanner) (db.ApplyBatch, error) {
 	var undoneAt sql.NullString
 
 	err := r.Scan(
-		&b.ID, &b.WorkspaceID, &batchType, &b.ApplyMode, &status,
+		&b.ID, &b.WorkspaceID, &batchType, &b.ApplyMode, &b.OperationLabel, &status,
 		&b.TotalOps, &b.SucceededOps, &b.FailedOps, &createdStr, &undoneAt,
 	)
 	if err != nil {

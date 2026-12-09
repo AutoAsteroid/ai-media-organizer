@@ -183,6 +183,7 @@ export interface SaveRuleRequest {
 export interface OrganizerItemDTO {
   media_id: string;
   filename: string;
+  target_filename: string;
   extension: string;
   source_path: string;
   media_type: string;
@@ -252,6 +253,7 @@ export interface DryRunPlan {
   mode: "move" | "copy";
   destination_path: string;
   total_files: number;
+  rename_count: number;
   total_companions: number;
   total_bytes: number;
   copy_count: number;
@@ -281,6 +283,7 @@ export interface ApplyBatch {
   WorkspaceID: string;
   BatchType: "apply" | "quarantine" | "purge";
   ApplyMode: string;
+  operation_label?: string;
   Status: "in_progress" | "applied" | "undone" | "partial";
   TotalOps: number;
   SucceededOps: number;
@@ -293,6 +296,8 @@ export interface ApplyBatch {
 export interface BatchResult {
   batch: ApplyBatch;
   succeeded: number;
+  primary_succeeded: number;
+  sidecar_succeeded: number;
   failed: number;
   errors?: Array<{ path: string; error: string }>;
 }

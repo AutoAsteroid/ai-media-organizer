@@ -1436,6 +1436,11 @@ function MediaCard({
           >
             {item.filename}
           </a>
+          {item.target_filename && item.target_filename !== item.filename && (
+            <p className="mt-0.5 truncate text-[10px] text-sky-300" title={`${item.filename} → ${item.target_filename}`}>
+              {item.filename} → {item.target_filename}
+            </p>
+          )}
           {isDuplicate && hasDuplicateLineage && (
             <p className="mt-0.5 truncate text-[10px] text-slate-400" title={`Duplicate of ${item.duplicate_of_filename} (${item.duplicate_similarity_pct}%)`}>
               Duplicate of {item.duplicate_of_filename} ({item.duplicate_similarity_pct}%)

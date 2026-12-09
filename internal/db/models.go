@@ -132,6 +132,7 @@ type MediaItem struct {
 	WorkspaceID            string
 	SourcePath             string
 	Filename               string
+	TargetFilename         string
 	Extension              string
 	MediaType              MediaType
 	IsDestinationExisting  bool
@@ -278,17 +279,18 @@ type BatchErrorSummary struct {
 
 // ApplyBatch tracks a single Apply, Quarantine, or Purge execution for Undo.
 type ApplyBatch struct {
-	ID           string
-	WorkspaceID  string
-	BatchType    BatchType
-	ApplyMode    string
-	Status       BatchStatus
-	TotalOps     int
-	SucceededOps int
-	FailedOps    int
-	CreatedAt    time.Time
-	UndoneAt     *time.Time
-	TopErrors    []BatchErrorSummary `json:"top_errors,omitempty"`
+	ID             string
+	WorkspaceID    string
+	BatchType      BatchType
+	ApplyMode      string
+	OperationLabel string `json:"operation_label,omitempty"`
+	Status         BatchStatus
+	TotalOps       int
+	SucceededOps   int
+	FailedOps      int
+	CreatedAt      time.Time
+	UndoneAt       *time.Time
+	TopErrors      []BatchErrorSummary `json:"top_errors,omitempty"`
 }
 
 // OperationLog records an individual filesystem operation inside an ApplyBatch.

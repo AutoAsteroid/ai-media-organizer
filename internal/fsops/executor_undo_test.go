@@ -184,6 +184,87 @@ func TestExecuteApplyMoveCopyCompanionsAndUndo(t *testing.T) {
 	}
 }
 
+func TestExecuteApplyStagesInPlaceRenameSwapWithSidecarsAndUndo(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+
+	src := t.TempDir()
+	dst := t.TempDir()
+	p1 := filepath.Join(src, "002_photo.jpg")
+	p1XMP := filepath.Join(src, "002_photo.xmp")
+	p2 := filepath.Join(src, "001_photo.jpg")
+	p2AAE := filepath.Join(src, "001_photo.jpg.aae")
+	contents := map[string]string{p1: "image-one", p1XMP: "xmp-one", p2: "image-two", p2AAE: "aae-two"}
+	for path, content := range contents {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h1, _ := scanner.ComputeXXHash64(p1)
+	h2, _ := scanner.ComputeXXHash64(p2)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("StagedSwap", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "m1", WorkspaceID: ws.ID, SourcePath: p1, Filename: filepath.Base(p1), Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 9, XXHash64: h1, FileModifiedAt: now},
+		{ID: "m2", WorkspaceID: ws.ID, SourcePath: p2, Filename: filepath.Base(p2), Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 9, XXHash64: h2, FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReplaceStagedRenames(ctx, ws.ID, map[string]string{"m1": "001_photo.jpg", "m2": "002_photo.jpg"}); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	if err != nil {
+		t.Fatalf("PlanApply: %v", err)
+	}
+	if plan.TotalFiles != 2 || plan.RenameCount != 2 || len(plan.Operations) != 2 {
+		t.Fatalf("expected two virtual in-place renames, got %+v", plan)
+	}
+	before, _ := os.ReadFile(p1)
+	if string(before) != "image-one" {
+		t.Fatalf("planning must not change files on disk, got %q", before)
+	}
+
+	result, err := fsops.ExecuteApply(ctx, r, plan, nil)
+	if err != nil || result.Failed != 0 || result.PrimarySucceeded != 2 || result.SidecarSucceeded != 2 {
+		t.Fatalf("ExecuteApply: result=%+v err=%v", result, err)
+	}
+	gotP1, err := os.ReadFile(p2)
+	if err != nil || string(gotP1) != "image-one" {
+		t.Fatalf("expected 001_photo.jpg to contain image one after swap, got %q err=%v", gotP1, err)
+	}
+	gotP2, err := os.ReadFile(p1)
+	if err != nil || string(gotP2) != "image-two" {
+		t.Fatalf("expected 002_photo.jpg to contain image two after swap, got %q err=%v", gotP2, err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "001_photo.xmp")); err != nil {
+		t.Fatalf("expected renamed XMP sidecar: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "002_photo.jpg.aae")); err != nil {
+		t.Fatalf("expected renamed AAE sidecar: %v", err)
+	}
+
+	undo, err := fsops.UndoBatch(ctx, r, result.Batch.ID, nil)
+	if err != nil || undo.FailedOps != 0 || undo.UndoneOps != 4 {
+		t.Fatalf("UndoBatch: result=%+v err=%v", undo, err)
+	}
+	for path, want := range contents {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("expected restored %s=%q, got %q err=%v", path, want, got, err)
+		}
+	}
+}
+
 func TestQuarantineUndoAndPurge(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.OpenMemory()

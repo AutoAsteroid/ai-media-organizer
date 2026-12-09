@@ -31,10 +31,12 @@ type OpError struct {
 
 // BatchResult summarizes a completed Apply or Quarantine execution.
 type BatchResult struct {
-	Batch     db.ApplyBatch `json:"batch"`
-	Succeeded int           `json:"succeeded"`
-	Failed    int           `json:"failed"`
-	Errors    []OpError     `json:"errors,omitempty"`
+	Batch            db.ApplyBatch `json:"batch"`
+	Succeeded        int           `json:"succeeded"`
+	PrimarySucceeded int           `json:"primary_succeeded"`
+	SidecarSucceeded int           `json:"sidecar_succeeded"`
+	Failed           int           `json:"failed"`
+	Errors           []OpError     `json:"errors,omitempty"`
 }
 
 // PurgeResult summarizes a permanent quarantine purge batch.
@@ -61,7 +63,14 @@ func ExecuteApply(
 	} else if batchApplyMode == "" {
 		batchApplyMode = string(db.ApplyModeCopy)
 	}
-	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeApply, batchApplyMode, plan.Operations, progressFn)
+	operationLabel := ""
+	if plan.RenameCount > 0 {
+		operationLabel = "rename"
+		if plan.RenameCount < plan.TotalFiles {
+			operationLabel = "apply + rename"
+		}
+	}
+	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeApply, batchApplyMode, operationLabel, plan.Operations, progressFn)
 }
 
 // ExecuteQuarantine moves duplicate media items and their companion sidecars into
@@ -72,7 +81,7 @@ func ExecuteQuarantine(
 	plan QuarantinePlan,
 	progressFn func(ExecProgress),
 ) (BatchResult, error) {
-	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeQuarantine, "quarantine", plan.Operations, progressFn)
+	return executePlannedOps(ctx, r, plan.WorkspaceID, db.BatchTypeQuarantine, "quarantine", "", plan.Operations, progressFn)
 }
 
 func executePlannedOps(
@@ -81,15 +90,17 @@ func executePlannedOps(
 	workspaceID string,
 	batchType db.BatchType,
 	applyMode string,
+	operationLabel string,
 	ops []PlannedOp,
 	progressFn func(ExecProgress),
 ) (BatchResult, error) {
 	batch, err := r.CreateBatch(ctx, db.ApplyBatch{
-		WorkspaceID: workspaceID,
-		BatchType:   batchType,
-		ApplyMode:   applyMode,
-		Status:      db.BatchStatusInProgress,
-		TotalOps:    len(ops),
+		WorkspaceID:    workspaceID,
+		BatchType:      batchType,
+		ApplyMode:      applyMode,
+		OperationLabel: operationLabel,
+		Status:         db.BatchStatusInProgress,
+		TotalOps:       len(ops),
 	})
 	if err != nil {
 		return BatchResult{}, fmt.Errorf("fsops: create batch: %w", err)
@@ -106,6 +117,80 @@ func executePlannedOps(
 		defaultFileOpType = db.OpQuarantineDup
 	} else if applyMode == string(db.ApplyModeCopy) {
 		defaultFileOpType = db.OpCopy
+	}
+
+	// Stage move sources whose paths are also targets in this batch. This makes
+	// filename swaps and case-only renames safe while the journal continues to
+	// record the original source and final destination paths.
+	targets := make(map[string]struct{}, len(ops)*2)
+	for _, op := range ops {
+		if op.OpType != db.OpCopy {
+			targets[canonicalPathKey(op.DstPath)] = struct{}{}
+			for _, companion := range op.Companions {
+				targets[canonicalPathKey(companion.DstPath)] = struct{}{}
+			}
+		}
+	}
+	stagedSources := make(map[string]string)
+	stagedMediaIDs := make(map[string]string)
+	stageSources := func(srcPath, expectedHash, mediaID string) error {
+		if _, ok := targets[canonicalPathKey(srcPath)]; !ok {
+			return nil
+		}
+		if _, ok := stagedSources[srcPath]; ok {
+			return nil
+		}
+		tmpPath := tempRenameStagePath(srcPath)
+		if err := moveFilePreserveMtime(srcPath, tmpPath, expectedHash); err != nil {
+			return err
+		}
+		stagedSources[srcPath] = tmpPath
+		if mediaID != "" {
+			stagedMediaIDs[srcPath] = mediaID
+			if err := r.RelocateMovedMedia(ctx, mediaID, tmpPath, false); err != nil {
+				_ = moveFilePreserveMtime(tmpPath, srcPath, expectedHash)
+				delete(stagedSources, srcPath)
+				delete(stagedMediaIDs, srcPath)
+				return err
+			}
+		}
+		return nil
+	}
+	restoreStagedSources := func() {
+		for original, temp := range stagedSources {
+			if _, statErr := os.Stat(temp); statErr != nil {
+				continue
+			}
+			if _, originalErr := os.Stat(original); !os.IsNotExist(originalErr) {
+				continue
+			}
+			if err := moveFilePreserveMtime(temp, original, ""); err == nil {
+				if mediaID := stagedMediaIDs[original]; mediaID != "" {
+					_ = r.RelocateMovedMedia(ctx, mediaID, original, false)
+				}
+			}
+		}
+	}
+	for _, op := range ops {
+		if op.OpType == db.OpCopy {
+			continue
+		}
+		if err := stageSources(op.SrcPath, op.ExpectedXXHash, op.MediaID); err != nil {
+			restoreStagedSources()
+			res.Failed++
+			res.Errors = append(res.Errors, OpError{Path: op.SrcPath, Error: err.Error()})
+			_ = r.UpdateBatchStatus(ctx, batch.ID, db.BatchStatusPartial, 1, 0, 1, nil)
+			return BatchResult{}, fmt.Errorf("fsops: stage source for apply: %w", err)
+		}
+		for _, companion := range op.Companions {
+			if err := stageSources(companion.SrcPath, "", ""); err != nil {
+				restoreStagedSources()
+				res.Failed++
+				res.Errors = append(res.Errors, OpError{Path: companion.SrcPath, Error: err.Error()})
+				_ = r.UpdateBatchStatus(ctx, batch.ID, db.BatchStatusPartial, 1, 0, 1, nil)
+				return BatchResult{}, fmt.Errorf("fsops: stage companion for apply: %w", err)
+			}
+		}
 	}
 
 	for idx, op := range ops {
@@ -131,7 +216,11 @@ func executePlannedOps(
 			continue
 		}
 
-		hash, opErr := applySingleFile(fileOpType, op.SrcPath, op.DstPath, op.ExpectedXXHash)
+		actualSrc := op.SrcPath
+		if staged, ok := stagedSources[op.SrcPath]; ok {
+			actualSrc = staged
+		}
+		hash, opErr := applySingleFile(fileOpType, actualSrc, op.DstPath, op.ExpectedXXHash)
 		seq++
 		mid := op.MediaID
 		logEntry := db.OperationLog{
@@ -159,6 +248,9 @@ func executePlannedOps(
 		logEntry.Status = db.OpStatusApplied
 		logs = append(logs, logEntry)
 		res.Succeeded++
+		res.PrimarySucceeded++
+		delete(stagedSources, op.SrcPath)
+		delete(stagedMediaIDs, op.SrcPath)
 
 		if batchType == db.BatchTypeQuarantine {
 			_ = r.RelocateMediaWithStatus(ctx, op.MediaID, op.DstPath, false, db.MediaStatusQuarantined)
@@ -166,6 +258,10 @@ func executePlannedOps(
 			// Update moved item's path and mark it as destination-existing so it
 			// leaves the pending Apply queue while staying indexed for dedup & Undo.
 			_ = r.RelocateMovedMedia(ctx, op.MediaID, op.DstPath, true)
+			if op.IsRename {
+				_ = r.SetMediaTargetFilename(ctx, op.MediaID, filepath.Base(op.DstPath))
+				updateAssignmentFilename(ctx, r, op.MediaID, filepath.Base(op.DstPath))
+			}
 		}
 
 		// Move or copy companion sidecar files (.xmp, .aae) right after their parent.
@@ -175,7 +271,11 @@ func executePlannedOps(
 				res.Errors = append(res.Errors, OpError{Path: comp.SrcPath, Error: err.Error()})
 				continue
 			}
-			compHash, compErr := applySingleFile(fileOpType, comp.SrcPath, comp.DstPath, "")
+			compSrc := comp.SrcPath
+			if staged, ok := stagedSources[comp.SrcPath]; ok {
+				compSrc = staged
+			}
+			compHash, compErr := applySingleFile(fileOpType, compSrc, comp.DstPath, "")
 			seq++
 			compLog := db.OperationLog{
 				ID:               db.NewID(),
@@ -199,10 +299,16 @@ func executePlannedOps(
 			} else {
 				compLog.Status = db.OpStatusApplied
 				res.Succeeded++
+				res.SidecarSucceeded++
+				delete(stagedSources, comp.SrcPath)
+				delete(stagedMediaIDs, comp.SrcPath)
 			}
 			logs = append(logs, compLog)
 		}
 	}
+	// If Apply was cancelled, put any sources that were staged but not consumed
+	// back in place. Successful operations have removed their temporary entries.
+	restoreStagedSources()
 
 	if err := r.AppendOperations(ctx, logs); err != nil {
 		return res, fmt.Errorf("fsops: persist operations_log: %w", err)

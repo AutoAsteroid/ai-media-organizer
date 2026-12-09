@@ -51,6 +51,7 @@ type PlannedCompanion struct {
 type PlannedOp struct {
 	MediaID          string             `json:"media_id"`
 	OpType           db.OpType          `json:"op_type,omitempty"`
+	IsRename         bool               `json:"is_rename"`
 	SrcPath          string             `json:"src_path"`
 	DstPath          string             `json:"dst_path"`
 	RelFolder        string             `json:"rel_folder"`
@@ -76,6 +77,7 @@ type DryRunPlan struct {
 	Mode                  db.ApplyMode                 `json:"mode"`
 	DestinationPath       string                       `json:"destination_path"`
 	TotalFiles            int                          `json:"total_files"`
+	RenameCount           int                          `json:"rename_count"`
 	TotalCompanions       int                          `json:"total_companions"`
 	TotalBytes            int64                        `json:"total_bytes"`
 	CopyCount             int                          `json:"copy_count"`
@@ -209,6 +211,37 @@ func PlanApply(
 		return items[i].SourcePath < items[j].SourcePath
 	})
 
+	// Existing source paths can be used as targets when their owners are also
+	// part of this Apply plan; the executor stages those files before applying
+	// the final moves, which supports swaps and case-only renames.
+	applySources := make(map[string]struct{}, len(items)*2)
+	for _, it := range items {
+		if it.SkipOnApply {
+			continue
+		}
+		if _, err := os.Stat(it.SourcePath); err != nil {
+			continue
+		}
+		a, assigned := assignByMedia[it.ID]
+		if quarantineOnApply[it.ID] {
+			assigned = true
+		}
+		if opts.SkipReview && a.Source == db.SourceReview && !quarantineOnApply[it.ID] {
+			continue
+		}
+		if !assigned && strings.TrimSpace(it.TargetFilename) == "" {
+			continue
+		}
+		willMove := mode == db.ApplyModeMove || isUnderDir(it.SourcePath, absDest) || (!assigned && strings.TrimSpace(it.TargetFilename) != "" && strings.TrimSpace(it.TargetFilename) != it.Filename)
+		if !willMove {
+			continue
+		}
+		applySources[canonicalPathKey(it.SourcePath)] = struct{}{}
+		for _, comp := range FindCompanions(it.SourcePath, compExts) {
+			applySources[canonicalPathKey(comp.SrcPath)] = struct{}{}
+		}
+	}
+
 	plan := DryRunPlan{
 		WorkspaceID:     ws.ID,
 		Mode:            mode,
@@ -227,6 +260,9 @@ func PlanApply(
 		if quarantineOnApply[it.ID] {
 			ok = true
 		}
+		if strings.TrimSpace(it.TargetFilename) != "" {
+			ok = true
+		}
 		if !ok {
 			continue
 		}
@@ -234,17 +270,27 @@ func PlanApply(
 			continue
 		}
 
+		targetFilename := strings.TrimSpace(it.TargetFilename)
+		if targetFilename == "" {
+			targetFilename = it.Filename
+		}
+		isRename := targetFilename != it.Filename
 		relPath := strings.TrimSpace(a.ProposedRelPath)
 		if quarantineOnApply[it.ID] {
-			relPath = "Quarantined/" + it.Filename
+			relPath = path.Join("Quarantined", targetFilename)
 		}
 		if relPath == "" && a.FolderID != nil {
 			if fp, ok := folderPaths[*a.FolderID]; ok {
-				relPath = path.Join(fp, it.Filename)
+				relPath = path.Join(fp, targetFilename)
 			}
 		}
-		if relPath == "" {
+		inPlaceRename := false
+		if relPath == "" && isRename {
+			inPlaceRename = true
+		} else if relPath == "" {
 			continue
+		} else if isRename {
+			relPath = path.Join(path.Dir(filepath.ToSlash(relPath)), targetFilename)
 		}
 
 		// Verify src_path exists on disk during Dry-Run so moved or externally
@@ -262,16 +308,20 @@ func PlanApply(
 
 		cleanRel := filepath.FromSlash(strings.TrimPrefix(relPath, "/"))
 		rawDst := filepath.Join(absDest, cleanRel)
+		if inPlaceRename {
+			rawDst = filepath.Join(filepath.Dir(it.SourcePath), targetFilename)
+			cleanRel = filepath.Base(filepath.Dir(it.SourcePath))
+		}
 
 		// Skip no-op if source and resolved destination are identical.
-		if canonicalPathKey(it.SourcePath) == canonicalPathKey(rawDst) {
+		if filepath.Clean(it.SourcePath) == filepath.Clean(rawDst) {
 			reserved[canonicalPathKey(rawDst)] = struct{}{}
 			continue
 		}
 
 		isDestToDest := isUnderDir(it.SourcePath, absDest)
 		opType := db.OpCopy
-		if isDestToDest || mode == db.ApplyModeMove {
+		if inPlaceRename || isDestToDest || mode == db.ApplyModeMove {
 			opType = db.OpMove
 		}
 
@@ -287,7 +337,7 @@ func PlanApply(
 			}
 		}
 
-		resolvedDst, collided := resolveUniquePath(rawDst, reserved)
+		resolvedDst, collided := resolveApplyPath(rawDst, reserved, applySources)
 		if collided {
 			plan.Collisions = append(plan.Collisions, CollisionInfo{
 				MediaID:     it.ID,
@@ -311,6 +361,9 @@ func PlanApply(
 		}
 
 		relFolder := filepath.ToSlash(filepath.Dir(cleanRel))
+		if inPlaceRename {
+			relFolder = "In Place"
+		}
 		if a.FolderID != nil {
 			if f, ok := folderByID[*a.FolderID]; ok && relFolder == "." {
 				relFolder = f.Name
@@ -320,6 +373,7 @@ func PlanApply(
 		op := PlannedOp{
 			MediaID:        it.ID,
 			OpType:         opType,
+			IsRename:       isRename,
 			SrcPath:        it.SourcePath,
 			DstPath:        resolvedDst,
 			RelFolder:      relFolder,
@@ -337,7 +391,7 @@ func PlanApply(
 				reserved[canonicalPathKey(rawCompDst)] = struct{}{}
 				continue
 			}
-			resCompDst, compCollided := resolveUniquePath(rawCompDst, reserved)
+			resCompDst, compCollided := resolveApplyPath(rawCompDst, reserved, applySources)
 			pc := PlannedCompanion{
 				MediaID: it.ID,
 				SrcPath: comp.SrcPath,
@@ -362,6 +416,9 @@ func PlanApply(
 			plan.QuarantineCount++
 		}
 		plan.TotalFiles++
+		if isRename {
+			plan.RenameCount++
+		}
 		plan.TotalBytes += it.SizeBytes
 		if a.Source == db.SourceReview && !quarantineOnApply[it.ID] {
 			plan.ReviewCount++
@@ -500,6 +557,29 @@ func resolveUniquePath(dstPath string, reserved map[string]struct{}) (string, bo
 		}
 		collided = true
 		cand = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
+	}
+}
+
+func resolveApplyPath(dstPath string, reserved, sourcesBeingApplied map[string]struct{}) (string, bool) {
+	dir := filepath.Dir(dstPath)
+	base := filepath.Base(dstPath)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+
+	candidate := dstPath
+	collided := false
+	for idx := 1; ; idx++ {
+		key := canonicalPathKey(candidate)
+		_, inPlan := reserved[key]
+		_, onDiskErr := os.Stat(candidate)
+		onDisk := onDiskErr == nil
+		_, sourceVacates := sourcesBeingApplied[key]
+		if !inPlan && (!onDisk || sourceVacates) {
+			reserved[key] = struct{}{}
+			return candidate, collided
+		}
+		collided = true
+		candidate = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
 	}
 }
 
