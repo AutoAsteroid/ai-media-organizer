@@ -130,6 +130,13 @@ export function DuplicatesTab({
 
   const queuedGroups = visibleGroups;
 
+  const restorableSelectionKeys = useMemo(
+    () => queue === "needs_review" ? [] : queuedGroups.flatMap((g) => g.members.map((m) => `${g.id}:${m.media_id}`)),
+    [queue, queuedGroups],
+  );
+  const allRestorableSelected = restorableSelectionKeys.length > 0
+    && restorableSelectionKeys.every((key) => selected.includes(key));
+
   const duplicateCandidates = useMemo(() => {
     if (queue !== "needs_review") return [];
     const seen = new Set<string>();
@@ -259,7 +266,16 @@ export function DuplicatesTab({
               Skip ({duplicateCandidates.length})
             </button>
             <button disabled={busy || duplicateCandidates.length === 0} onClick={() => void triageSelected("quarantine")} className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"><ShieldAlert className="h-4 w-4"/> Quarantine ({duplicateCandidates.length})</button>
-          </> : <button disabled={busy || !selected.length} onClick={() => void triageSelected("undecided")} className={`rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${selected.length ? "bg-emerald-600 text-white hover:bg-emerald-500" : "border border-slate-700 text-slate-200"}`}>Restore to Review ({selected.length})</button>}
+          </> : <>
+            <button
+              disabled={busy || restorableSelectionKeys.length === 0 || allRestorableSelected}
+              onClick={() => setSelected(restorableSelectionKeys)}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+            >
+              Select All
+            </button>
+            <button disabled={busy || !selected.length} onClick={() => void triageSelected("undecided")} className={`rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${selected.length ? "bg-emerald-600 text-white hover:bg-emerald-500" : "border border-slate-700 text-slate-200"}`}>Restore to Review ({selected.length})</button>
+          </>}
         </div>
       </div>
 
