@@ -44,9 +44,20 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<WorkspaceDTO[]>([]);
   const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
   const [view, setView] = useState<WorkspaceViewDTO | null>(null);
+  const [selectedManualIDs, setSelectedManualIDs] = useState<string[]>([]);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDTO[]>([]);
   const [activeTab, setActiveTab] = useState<"organizer" | "duplicates" | "search" | "renamer" | "timeline">("organizer");
   const [similarTrigger, setSimilarTrigger] = useState<FindSimilarTrigger | null>(null);
+
+  const toggleManualSelection = useCallback((mediaID: string) => {
+    setSelectedManualIDs((prev) =>
+      prev.includes(mediaID) ? prev.filter((id) => id !== mediaID) : [...prev, mediaID],
+    );
+  }, []);
+
+  useEffect(() => {
+    setSelectedManualIDs([]);
+  }, [activeWS?.id]);
 
   const [showNewWS, setShowNewWS] = useState(false);
   const [editingWS, setEditingWS] = useState<WorkspaceDTO | null>(null);
@@ -661,6 +672,10 @@ export default function App() {
             onEnsureEmbeddings={ensureEmbeddingsReady}
             onViewChange={setView}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
+            selectedIDs={selectedManualIDs}
+            onToggleSelection={toggleManualSelection}
+            onSetSelection={setSelectedManualIDs}
+            onClearSelection={() => setSelectedManualIDs([])}
           />
         ) : view ? (
           <OrganizerSplitPane
@@ -680,6 +695,10 @@ export default function App() {
             }}
             onViewChange={setView}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
+            selectedManualIDs={selectedManualIDs}
+            onToggleManualSelection={toggleManualSelection}
+            onSetManualSelection={setSelectedManualIDs}
+            onClearManualSelection={() => setSelectedManualIDs([])}
           />
         ) : null}
       </main>

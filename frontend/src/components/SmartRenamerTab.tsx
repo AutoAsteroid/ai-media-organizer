@@ -245,10 +245,6 @@ export function SmartRenamerTab({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-700/60 bg-amber-950/35 px-2.5 py-1 text-[11px] font-medium text-amber-200">
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-              Preview Only — No files renamed on disk until you click Review &amp; Apply to Disk
-            </span>
             <button
               type="button"
               disabled={applying || loading || renameCount === 0}

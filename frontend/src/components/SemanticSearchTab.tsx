@@ -35,6 +35,10 @@ interface Props {
   onEnsureEmbeddings: () => Promise<boolean>;
   onViewChange: (next: WorkspaceViewDTO) => void;
   onRefresh: () => void;
+  selectedIDs: string[];
+  onToggleSelection: (mediaID: string) => void;
+  onSetSelection: (mediaIDs: string[]) => void;
+  onClearSelection: () => void;
 }
 
 const DEFAULT_MIN_MATCH_PCT = 18;
@@ -50,6 +54,10 @@ export function SemanticSearchTab({
   onEnsureEmbeddings,
   onViewChange,
   onRefresh,
+  selectedIDs,
+  onToggleSelection,
+  onSetSelection,
+  onClearSelection,
 }: Props) {
   const [query, setQuery] = useState("");
   const [minMatchPct, setMinMatchPct] = useState(DEFAULT_MIN_MATCH_PCT);
@@ -63,7 +71,6 @@ export function SemanticSearchTab({
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [similarTarget, setSimilarTarget] = useState<{ mediaID: string; filename: string } | null>(null);
 
-  const [selectedIDs, setSelectedIDs] = useState<string[]>([]);
   const [targetFolderID, setTargetFolderID] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
@@ -140,7 +147,6 @@ export function SemanticSearchTab({
     setActiveMode("text");
     setSubmittedQuery("");
     setSimilarTarget(null);
-    setSelectedIDs([]);
     setPreviewIndex(null);
   }, [workspace.id]);
 
@@ -183,7 +189,6 @@ export function SemanticSearchTab({
         if (seq !== requestSeqRef.current) return;
         setResults(rows || []);
         setHasSearched(true);
-        setSelectedIDs([]);
       } catch (e) {
         if (seq !== requestSeqRef.current) return;
         setError(`Semantic search failed: ${String(e)}`);
@@ -224,7 +229,6 @@ export function SemanticSearchTab({
         if (seq !== requestSeqRef.current) return;
         setResults(rows || []);
         setHasSearched(true);
-        setSelectedIDs([]);
       } catch (e) {
         if (seq !== requestSeqRef.current) return;
         setError(`Find Similar failed: ${String(e)}`);
@@ -284,12 +288,6 @@ export function SemanticSearchTab({
     return results.filter((r) => r.score >= threshold);
   }, [results, minMatchPct]);
 
-  const toggleSelected = (mediaID: string) => {
-    setSelectedIDs((prev) =>
-      prev.includes(mediaID) ? prev.filter((id) => id !== mediaID) : [...prev, mediaID],
-    );
-  };
-
   const handleAssignSelectedToFolder = async () => {
     if (!effectiveTargetFolderID || selectedIDs.length === 0) return;
     setAssignBusy(true);
@@ -337,7 +335,7 @@ export function SemanticSearchTab({
           `Assigned ${selectedIDs.length} item(s) to "${targetFolder?.rel_path || targetFolder?.name || "Folder"}" in Virtual Organizer (no files moved on disk).`,
         );
       }
-      setSelectedIDs([]);
+      onClearSelection();
     } catch (e) {
       setError(`Assign failed: ${String(e)}`);
     } finally {
@@ -438,7 +436,6 @@ export function SemanticSearchTab({
                     setSimilarTarget(null);
                     setResults([]);
                     setHasSearched(false);
-                    setSelectedIDs([]);
                   }}
                   title="Clear visual similarity filter"
                   className="ml-1 rounded p-0.5 text-indigo-300 hover:bg-indigo-800/60 hover:text-white"
@@ -490,13 +487,9 @@ export function SemanticSearchTab({
         </div>
 
         {/* Optional Multi-Select Virtual Assignment Bar */}
-        {selectedIDs.length > 0 && (
+        {(visibleResults.length > 0 || selectedIDs.length > 0) && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-700/60 bg-emerald-950/35 px-3.5 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <FolderCheck className="h-4 w-4 text-emerald-400" />
-              <span className="font-semibold text-emerald-300">
-                {selectedIDs.length} result(s) selected:
-              </span>
               <select
                 value={effectiveTargetFolderID}
                 onChange={(e) => setTargetFolderID(e.target.value)}
@@ -518,18 +511,26 @@ export function SemanticSearchTab({
                 onClick={() => void handleAssignSelectedToFolder()}
                 className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
               >
-                {assignBusy ? "Assigning..." : "Assign to Folder"}
+                {assignBusy ? "Assigning..." : <><FolderCheck className="mr-1 inline h-3.5 w-3.5" />Assign ({selectedIDs.length})</>}
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedIDs([])}
+                disabled={visibleResults.length === 0 || visibleResults.every((item) => selectedIDs.includes(item.media_id))}
+                onClick={() => onSetSelection(visibleResults.map((item) => item.media_id))}
+                className="rounded px-2 py-1 text-emerald-200 hover:bg-emerald-900/60 hover:text-white disabled:opacity-40"
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={onClearSelection}
                 className="rounded px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white"
               >
                 Clear
               </button>
             </div>
             <span className="text-[11px] text-emerald-200/80">
-              Updates Virtual Organizer preview only (no disk changes).
+              Updates virtual preview only. No disk changes yet.
             </span>
           </div>
         )}
@@ -655,7 +656,7 @@ export function SemanticSearchTab({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          toggleSelected(item.media_id);
+                          onToggleSelection(item.media_id);
                         }}
                         title="Select result to assign to a virtual folder"
                         className={`absolute bottom-2 right-2 rounded border p-1 transition ${

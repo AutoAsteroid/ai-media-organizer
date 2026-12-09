@@ -5,6 +5,7 @@ import {
   FileText,
   Filter,
   Folder,
+  FolderCheck,
   FolderInput,
   FolderOpen,
   FolderPlus,
@@ -46,6 +47,10 @@ interface Props {
   onFindSimilar?: (item: OrganizerItemDTO) => void;
   onViewChange: (next: WorkspaceViewDTO) => void;
   onRefresh: () => void;
+  selectedManualIDs: string[];
+  onToggleManualSelection: (mediaID: string) => void;
+  onSetManualSelection: (mediaIDs: string[]) => void;
+  onClearManualSelection: () => void;
 }
 
 const THRESHOLD_PRESETS = [
@@ -69,6 +74,10 @@ export function OrganizerSplitPane({
   onFindSimilar,
   onViewChange,
   onRefresh,
+  selectedManualIDs,
+  onToggleManualSelection,
+  onSetManualSelection,
+  onClearManualSelection,
 }: Props) {
   const [activeMethod, setActiveMethod] = useState<"folders" | "examples" | "discover">("folders");
   const [selectedFolderID, setSelectedFolderID] = useState<string>("all");
@@ -80,7 +89,6 @@ export function OrganizerSplitPane({
   const [wImg, setWImg] = useState(view.workspace.w_img);
 
   // Multi-select manual assignment state (available in every method; manual items guide Method 2)
-  const [selectedManualIDs, setSelectedManualIDs] = useState<string[]>([]);
   const [manualTargetFolderID, setManualTargetFolderID] = useState<string>("");
   const [manualBusy, setManualBusy] = useState(false);
 
@@ -342,12 +350,6 @@ export function OrganizerSplitPane({
     onViewChange(updated);
   };
 
-  const toggleManualSelection = (mediaID: string) => {
-    setSelectedManualIDs((prev) =>
-      prev.includes(mediaID) ? prev.filter((id) => id !== mediaID) : [...prev, mediaID],
-    );
-  };
-
   const handleDiscoverAndPreview = async () => {
     setDiscoverError("");
     const ready = await onEnsureEmbeddings();
@@ -489,7 +491,7 @@ export function OrganizerSplitPane({
       const latestView = effectiveManualTarget === UNASSIGNED_TARGET
         ? await backend().UnassignManualBatch(view.workspace.id, selectedManualIDs)
         : await backend().AssignManualBatch(view.workspace.id, selectedManualIDs, effectiveManualTarget);
-      setSelectedManualIDs([]);
+      onClearManualSelection();
       onViewChange(latestView);
     } finally {
       setManualBusy(false);
@@ -585,7 +587,7 @@ export function OrganizerSplitPane({
         {activeMethod === "examples" && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-900/50 bg-emerald-950/20 px-3.5 py-2.5 text-xs">
             <p className="text-slate-200">
-              Create your folders on the left, assign 3–5 manual files into each folder by dragging them or selecting items below and clicking <strong>Assign</strong>, then click <strong>Sort Remaining by Manual</strong> so AI uses all manual items to sort the rest.
+              Create your folders on the left, assign a few files into each folder and then click <strong>Sort Remaining by Manual</strong> so AI sorts the rest.
             </p>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -756,12 +758,12 @@ export function OrganizerSplitPane({
                 ))}
               </select>
               <button type="button" disabled={manualBusy || selectedManualIDs.length === 0 || !effectiveManualTarget} onClick={() => void handleAssignSelectedManual()} className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">
-                {manualBusy ? "Assigning..." : `Assign (${selectedManualIDs.length})`}
+                {manualBusy ? "Assigning..." : <><FolderCheck className="mr-1 inline h-3.5 w-3.5" />Assign ({selectedManualIDs.length})</>}
               </button>
               <button
                 type="button"
                 disabled={manualBusy || filteredItems.every((item) => selectedManualIDs.includes(item.media_id))}
-                onClick={() => setSelectedManualIDs(filteredItems.map((item) => item.media_id))}
+                onClick={() => onSetManualSelection(filteredItems.map((item) => item.media_id))}
                 className="rounded px-2 py-1 text-emerald-200 hover:bg-emerald-900/60 hover:text-white disabled:opacity-40"
               >
                 Select All
@@ -769,14 +771,14 @@ export function OrganizerSplitPane({
               <button
                 type="button"
                 disabled={manualBusy || selectedManualIDs.length === 0}
-                onClick={() => setSelectedManualIDs([])}
+                onClick={onClearManualSelection}
                 className="rounded px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40"
               >
                 Clear
               </button>
             </div>
             <span className="text-[11px] text-emerald-200/80">
-              All manual items are also used as visual guides in Method 2.
+              Updates virtual preview only. No disk changes yet.
             </span>
           </div>
         )}
@@ -1086,7 +1088,7 @@ export function OrganizerSplitPane({
                         item={it}
                         selectable
                         selected={selectedManualIDs.includes(it.media_id)}
-                        onToggleSelect={() => toggleManualSelection(it.media_id)}
+                        onToggleSelect={() => onToggleManualSelection(it.media_id)}
                         onFindSimilar={onFindSimilar ? () => onFindSimilar(it) : undefined}
                         onPreview={() => setPreviewIndex(vRow.index * cols + colIdx)}
                         onDragStart={() => setDraggedMediaID(it.media_id)}
