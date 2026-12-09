@@ -263,6 +263,17 @@ func (r *Repo) SetDuplicateMemberDecision(
 	return requireOneRow(res)
 }
 
+// MarkDuplicateMemberKeptByMediaID clears triage state for every duplicate
+// membership of a manually reassigned media item. The item remains in its
+// duplicate cluster for lineage, but no longer appears as a triage candidate.
+func (r *Repo) MarkDuplicateMemberKeptByMediaID(ctx context.Context, mediaID string) error {
+	if _, err := r.sql.ExecContext(ctx, `
+		UPDATE duplicate_members SET decision = ? WHERE media_id = ?`, string(db.DecisionKeep), mediaID); err != nil {
+		return fmt.Errorf("repo: mark duplicate member kept: %w", err)
+	}
+	return r.SetMediaSkipOnApply(ctx, mediaID, false)
+}
+
 // SetDuplicateGroupResolved updates a group's chosen keeper and resolved state.
 func (r *Repo) SetDuplicateGroupResolved(
 	ctx context.Context,

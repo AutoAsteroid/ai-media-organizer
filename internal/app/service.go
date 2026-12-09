@@ -1244,6 +1244,12 @@ func (s *Service) AssignManual(workspaceID, mediaID, folderID string, markAsSeed
 	if _, err := sess.AssignManual(s.bgCtx(), mediaID, folderID, markAsSeed, opts); err != nil {
 		return WorkspaceViewDTO{}, err
 	}
+	// A manual folder assignment is an explicit decision to keep this item in
+	// that category. Preserve duplicate lineage while removing any prior
+	// skip/quarantine decision so Apply follows the selected destination.
+	if err := s.repo.MarkDuplicateMemberKeptByMediaID(s.bgCtx(), mediaID); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
 	return s.GetWorkspaceView(workspaceID)
 }
 
