@@ -481,9 +481,6 @@ export function OrganizerSplitPane({
       : manualTargetFolderID && assignableFolders.some((f) => f.id === manualTargetFolderID)
       ? manualTargetFolderID
       : assignableFolders[0]?.id || UNASSIGNED_TARGET;
-  const selectedItems = selectedManualIDs
-    .map((mediaID) => view.items.find((item) => item.media_id === mediaID))
-    .filter((item): item is OrganizerItemDTO => Boolean(item));
   const handleAssignSelectedManual = async () => {
     if (selectedManualIDs.length === 0 || !effectiveManualTarget) return;
     setManualBusy(true);
@@ -493,21 +490,6 @@ export function OrganizerSplitPane({
         : await backend().AssignManualBatch(view.workspace.id, selectedManualIDs, effectiveManualTarget);
       setSelectedManualIDs([]);
       onViewChange(latestView);
-    } finally {
-      setManualBusy(false);
-    }
-  };
-
-  const handleTriageSelectedDuplicates = async (decision: "skip_on_apply" | "quarantine") => {
-    if (manualBusy || selectedItems.length === 0) return;
-    setManualBusy(true);
-    try {
-      for (const item of selectedItems) {
-        await backend().SetDuplicateDecisionForMedia(view.workspace.id, item.media_id, decision);
-      }
-      const triagedIDs = new Set(selectedItems.map((item) => item.media_id));
-      setSelectedManualIDs((current) => current.filter((mediaID) => !triagedIDs.has(mediaID)));
-      onRefresh();
     } finally {
       setManualBusy(false);
     }
@@ -768,13 +750,11 @@ export function OrganizerSplitPane({
                     </option>
                   ))
                 )}
-                {view.folders.filter(isTriageFolder).map((f) => <option key={f.id} value={f.id}>{f.name}{f.name === "Skipped" ? " (virtual only)" : ""}</option>)}
+                {view.folders.filter(isTriageFolder).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                 {assignableFolders.filter(isReviewFolder).map((f) => (
                   <option key={f.id} value={f.id}>{f.rel_path || f.name}</option>
                 ))}
               </select>
-              <button type="button" disabled={manualBusy || selectedItems.length === 0} onClick={() => void handleTriageSelectedDuplicates("skip_on_apply")} className="rounded bg-indigo-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">Skip</button>
-              <button type="button" disabled={manualBusy || selectedItems.length === 0} onClick={() => void handleTriageSelectedDuplicates("quarantine")} className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">Quarantine</button>
               <button type="button" disabled={manualBusy || !effectiveManualTarget} onClick={() => void handleAssignSelectedManual()} className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white disabled:opacity-50">
                 {manualBusy ? "Assigning..." : effectiveManualTarget === UNASSIGNED_TARGET ? "Set Unassigned" : "Assign Manually"}
               </button>
@@ -876,11 +856,10 @@ export function OrganizerSplitPane({
                 >
                   <Folder
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      isTriageBucket ? (f.name === "Skipped" ? "text-indigo-300" : "text-amber-300") : f.is_system ? "text-amber-400" : "text-indigo-400"
+                      isTriageBucket ? "text-rose-400" : f.is_system ? "text-amber-400" : "text-indigo-400"
                     }`}
                   />
                   <span className="truncate font-medium">{f.name}</span>
-                  {f.name === "Skipped" && f.is_system && <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-indigo-200">virtual only</span>}
                   {f.seed_count > 0 && (
                     <span
                       title={`${f.seed_count} manual file(s) (also used as visual guides in Method 2)`}
@@ -1381,13 +1360,8 @@ function MediaCard({
             {item.source}
           </span>
         )}
-        {(item.skip_on_apply || item.duplicate_decision === "quarantine" || item.source === "quarantined") && (
-          <span className="absolute right-2 top-2 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            {item.skip_on_apply || item.source === "skipped" ? "Skipped" : "Quarantined"}
-          </span>
-        )}
         {item.source === "ai" && (
-          <span className={`absolute right-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200 ${item.skip_on_apply || item.duplicate_decision === "quarantine" ? "top-8" : "top-2"}`}>
+          <span className="absolute right-2 top-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
             {Math.round(item.confidence * 100)}%
           </span>
         )}
