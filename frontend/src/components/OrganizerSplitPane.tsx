@@ -6,6 +6,7 @@ import {
   Filter,
   Folder,
   FolderInput,
+  FolderOpen,
   FolderPlus,
   GraduationCap,
   HelpCircle,
@@ -808,11 +809,15 @@ export function OrganizerSplitPane({
         <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
           <button
             onClick={() => handleSelectFolder("all")}
+            title="Show every media item in the workspace."
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
               selectedFolderID === "all" ? "bg-indigo-600/20 text-indigo-200" : "text-slate-300 hover:bg-slate-800/70"
             }`}
           >
-            <span className="font-medium">All Items</span>
+            <span className="flex items-center gap-1.5 font-medium">
+              <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
+              All Items
+            </span>
             <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
               {view.total_items}
             </span>
@@ -851,7 +856,15 @@ export function OrganizerSplitPane({
                   onDoubleClick={() => {
                     if (!f.is_system) openRenameFolderDialog(f);
                   }}
-                  title={f.is_system ? f.name : `${f.rel_path || f.name} (double-click to rename)`}
+                  title={
+                    isQuarantinedFolder(f)
+                      ? "Queued for Apply into Quarantined/. Reversible through Batch Undo History."
+                      : isSkippedFolder(f)
+                        ? "Excluded from Apply. The source file stays where it is."
+                        : f.is_system
+                          ? f.name
+                          : `${f.rel_path || f.name} (double-click to rename)`
+                  }
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 >
                   <Folder
