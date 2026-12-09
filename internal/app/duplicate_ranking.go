@@ -1,0 +1,185 @@
+package app
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	_ "image/png"
+	"math"
+	"os"
+	"strings"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/rwcarlsen/goexif/exif"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
+)
+
+const (
+	KeepRuleBestVisualQuality = "best_visual_quality"
+	KeepRuleHighestResolution = "highest_pixel_resolution"
+)
+
+type visualSignals struct {
+	cameraEXIFFields        int
+	screenshot, zeroEXIFPNG bool
+	bpp                     float64
+	sharpness               float64
+}
+
+func visualQualityScore(s visualSignals) float64 {
+	score := 0.0
+	if s.cameraEXIFFields > 0 {
+		score += math.Min(100, float64(s.cameraEXIFFields)*25)
+	}
+	if s.screenshot {
+		score -= 80
+	}
+	if s.zeroEXIFPNG {
+		score -= 30
+	}
+	// BPP has diminishing returns; penalize tiny compressed re-saves and flat,
+	// low-information images without rewarding arbitrarily large files.
+	switch {
+	case s.bpp < 0.08:
+		score -= 35
+	case s.bpp < 0.2:
+		score -= 22
+	case s.bpp < 0.4:
+		score -= 10
+	case s.bpp > 0.4:
+		score += math.Min(15, (math.Log2(s.bpp/0.4)+1)*5)
+	}
+	score += math.Max(0, math.Min(30, math.Log1p(s.sharpness)*4))
+	return score
+}
+
+func duplicateVisualSignals(item db.MediaItem) visualSignals {
+	s := visualSignals{screenshot: strings.Contains(strings.ToLower(item.Filename), "screenshot"), bpp: 0}
+	area := int64(0)
+	if item.Width != nil && item.Height != nil && *item.Width > 0 && *item.Height > 0 {
+		area = int64(*item.Width) * int64(*item.Height)
+	}
+	if area > 0 {
+		s.bpp = float64(item.SizeBytes) / float64(area)
+	}
+	exifFields := cameraEXIFFieldCount(item.SourcePath)
+	s.cameraEXIFFields = exifFields
+	if strings.EqualFold(item.Extension, ".png") && exifFields == 0 {
+		s.zeroEXIFPNG = true
+	}
+	f, err := os.Open(item.SourcePath)
+	if err != nil {
+		return s
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return s
+	}
+	b := img.Bounds()
+	const max = 64
+	w, h := b.Dx(), b.Dy()
+	if w > max || h > max {
+		scale := math.Min(float64(max)/float64(w), float64(max)/float64(h))
+		w = int(float64(w) * scale)
+		h = int(float64(h) * scale)
+	}
+	if w < 3 || h < 3 {
+		return s
+	}
+	gray := make([]float64, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := colorGray(img.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h))
+			gray[y*w+x] = c * 255
+		}
+	}
+	var sum, sum2 float64
+	n := 0
+	for y := 1; y < h-1; y++ {
+		for x := 1; x < w-1; x++ {
+			i := y*w + x
+			lap := gray[i-1] + gray[i+1] + gray[i-w] + gray[i+w] - 4*gray[i]
+			sum += lap
+			sum2 += lap * lap
+			n++
+		}
+	}
+	if n > 0 {
+		mean := sum / float64(n)
+		s.sharpness = math.Max(0, sum2/float64(n)-mean*mean)
+	}
+	return s
+}
+
+func colorGray(c color.Color) float64 {
+	r, g, b, _ := c.RGBA()
+	return (.2126*float64(r) + .7152*float64(g) + .0722*float64(b)) / 65535
+}
+
+func cameraEXIFFieldCount(path string) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	x, err := exif.Decode(f)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, tag := range []exif.FieldName{exif.Make, exif.Model, exif.FocalLength, exif.ISOSpeedRatings} {
+		if _, err := x.Get(tag); err == nil {
+			count++
+		}
+	}
+	return count
+}
+
+func chooseDuplicateKeeper(rule string, members []db.MediaItem) (string, error) {
+	if rule != KeepRuleBestVisualQuality && rule != KeepRuleHighestResolution {
+		return "", fmt.Errorf("app: unknown keep rule %q", rule)
+	}
+	if rule == KeepRuleHighestResolution {
+		return chooseHighestResolution(members), nil
+	}
+	signals := make(map[string]visualSignals, len(members))
+	for _, item := range members {
+		signals[item.ID] = duplicateVisualSignals(item)
+	}
+	return chooseBestVisualQuality(members, signals), nil
+}
+
+func chooseBestVisualQuality(members []db.MediaItem, signals map[string]visualSignals) string {
+	bestID := ""
+	bestPrimary, bestBytes := int64(-1), int64(-1)
+	bestQuality := math.Inf(-1)
+	for _, m := range members {
+		area := int64(0)
+		if m.Width != nil && m.Height != nil {
+			area = int64(*m.Width) * int64(*m.Height)
+		}
+		quality := visualQualityScore(signals[m.ID])
+		if quality > bestQuality || (quality == bestQuality && (area > bestPrimary || (area == bestPrimary && m.SizeBytes > bestBytes))) {
+			bestID, bestQuality, bestPrimary, bestBytes = m.ID, quality, area, m.SizeBytes
+		}
+	}
+	return bestID
+}
+
+func chooseHighestResolution(members []db.MediaItem) string {
+	bestID := ""
+	bestArea, bestBytes := int64(-1), int64(-1)
+	for _, m := range members {
+		area := int64(0)
+		if m.Width != nil && m.Height != nil {
+			area = int64(*m.Width) * int64(*m.Height)
+		}
+		if area > bestArea || area == bestArea && m.SizeBytes > bestBytes {
+			bestID, bestArea, bestBytes = m.ID, area, m.SizeBytes
+		}
+	}
+	return bestID
+}

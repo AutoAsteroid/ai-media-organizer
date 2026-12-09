@@ -632,6 +632,49 @@ func (s *Service) RecomputePerceptualDuplicates(workspaceID string, similarityPe
 	return s.GetDuplicateGroups(workspaceID, string(db.DuplicateGroupPerceptual))
 }
 
+// SetDuplicateKeepRule recalculates the suggested keeper for every cluster.
+// Existing Skip and Quarantine decisions are retained.
+func (s *Service) SetDuplicateKeepRule(workspaceID, rule string) error {
+	if rule != KeepRuleBestVisualQuality && rule != KeepRuleHighestResolution {
+		return fmt.Errorf("app: invalid duplicate keep rule %q", rule)
+	}
+	ctx := s.bgCtx()
+	items, err := s.repo.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: workspaceID, Status: db.MediaStatusActive})
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]db.MediaItem, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	groups, err := s.repo.ListDuplicateGroups(ctx, workspaceID, "", false)
+	if err != nil {
+		return err
+	}
+	for _, group := range groups {
+		candidates := make([]db.MediaItem, 0, len(group.Members))
+		for _, member := range group.Members {
+			if member.Decision == db.DecisionSkipOnApply || member.Decision == db.DecisionQuarantine {
+				continue
+			}
+			if item, ok := byID[member.MediaID]; ok {
+				candidates = append(candidates, item)
+			}
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		keeper, err := chooseDuplicateKeeper(rule, candidates)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.SetDuplicateGroupKeeper(ctx, group.Group.ID, keeper); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SetDuplicateMemberDecision updates keep/quarantine decision for a duplicate member.
 func (s *Service) SetDuplicateMemberDecision(groupID, mediaID, decision string) error {
 	ctx := s.bgCtx()

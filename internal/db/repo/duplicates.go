@@ -325,3 +325,32 @@ func (r *Repo) SetDuplicateGroupResolved(
 	}
 	return requireOneRow(res)
 }
+
+// SetDuplicateGroupKeeper updates a cluster's suggested keeper and the
+// automatic KEEP/duplicate decisions while preserving items already triaged.
+func (r *Repo) SetDuplicateGroupKeeper(ctx context.Context, groupID, keeperID string) error {
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM duplicate_members WHERE group_id = ? AND media_id = ?`, groupID, keeperID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return fmt.Errorf("repo: keeper %q is not in duplicate group %q", keeperID, groupID)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE duplicate_groups SET keeper_media_id = ? WHERE id = ?`, keeperID, groupID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE duplicate_members SET decision = CASE WHEN media_id = ? THEN 'keep' ELSE 'undecided' END WHERE group_id = ? AND decision NOT IN ('skip_on_apply', 'quarantine')`, keeperID, groupID); err != nil {
+			return err
+		}
+		var keeperName string
+		if err := tx.QueryRowContext(ctx, `SELECT filename FROM media_items WHERE id = ?`, keeperID).Scan(&keeperName); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE media_items SET duplicate_of_media_id = ?, duplicate_of_filename = ?, duplicate_similarity_pct = 100 WHERE id = ?`, keeperID, keeperName, keeperID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE media_items SET duplicate_of_media_id = ?, duplicate_of_filename = ?, duplicate_similarity_pct = CASE WHEN duplicate_group_type = 'perceptual' THEN duplicate_similarity_pct ELSE 100 END WHERE id IN (SELECT media_id FROM duplicate_members WHERE group_id = ? AND media_id != ?)`, keeperID, keeperName, groupID, keeperID)
+		return err
+	})
+}

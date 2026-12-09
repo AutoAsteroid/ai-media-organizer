@@ -21,6 +21,7 @@ const PRESETS = [
 
 export function DuplicatesTab({
   groups,
+  workspaceID,
   similarityPercent,
   onRefresh,
   onRefreshGroups,
@@ -28,12 +29,14 @@ export function DuplicatesTab({
 }: Props) {
   const [filterType, setFilterType] = useState<"all" | "exact" | "perceptual">("all");
   const [busy, setBusy] = useState(false);
+  const [keepRule, setKeepRule] = useState<"best_visual_quality" | "highest_pixel_resolution">("best_visual_quality");
   const [banner, setBanner] = useState("");
   const [queue, setQueue] = useState<"needs_review" | "skipped" | "quarantined">("needs_review");
   const [selected, setSelected] = useState<string[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const decisionQueues = useRef(new Map<string, Promise<void>>());
   const triageInFlight = useRef(false);
+  const initialKeepRuleWorkspace = useRef("");
   const [keepOverrideGroups, setKeepOverrideGroups] = useState<Set<string>>(() => new Set());
   const [decisionOverrides, setDecisionOverrides] = useState<Record<string, DuplicateGroupDTO["members"][number]["decision"]>>({});
 
@@ -60,6 +63,16 @@ export function DuplicatesTab({
       return changed ? next : current;
     });
   }, [groups]);
+
+  useEffect(() => {
+    if (!workspaceID || initialKeepRuleWorkspace.current === workspaceID) return;
+    initialKeepRuleWorkspace.current = workspaceID;
+    setBusy(true);
+    void backend().SetDuplicateKeepRule(workspaceID, "best_visual_quality")
+      .then(onRefreshGroups)
+      .catch((e) => setBanner(`Could not calculate suggested keepers: ${String(e)}`))
+      .finally(() => setBusy(false));
+  }, [workspaceID]);
 
   const statusCounts = useMemo(() => {
     const count = (matches: (decision: string) => boolean) => new Set(
@@ -215,6 +228,21 @@ export function DuplicatesTab({
     }
   };
 
+  const changeKeepRule = async (rule: typeof keepRule) => {
+    if (busy || rule === keepRule) return;
+    setBusy(true);
+    try {
+      await backend().SetDuplicateKeepRule(workspaceID, rule);
+      setKeepRule(rule);
+      setBanner("");
+      await onRefreshGroups();
+    } catch (e) {
+      setBanner(`Could not update the suggested keepers: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/60 px-5 py-3">
@@ -235,6 +263,17 @@ export function DuplicatesTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
+            <span className="px-2 text-xs text-slate-400">Keep Rule:</span>
+            {([[
+              "best_visual_quality", "Best Visual Quality",
+            ], ["highest_pixel_resolution", "Highest Pixel Resolution"]] as const).map(([rule, label]) => (
+              <button key={rule} type="button" disabled={busy} onClick={() => void changeKeepRule(rule)}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${keepRule === rule ? "bg-emerald-700 text-white" : "text-slate-300 hover:bg-slate-800"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5">
             <span className="text-xs text-slate-400">Perceptual Similarity:</span>
             <input

@@ -42,6 +42,7 @@ interface WailsServiceBinding {
   ScanWorkspace(workspaceID: string): Promise<ScanResult>;
   EmbedWorkspace(workspaceID: string, modelID: string, allowDownload: boolean): Promise<EmbedSummary>;
   GetDuplicateGroups(workspaceID: string, groupType: string): Promise<DuplicateGroupDTO[]>;
+  SetDuplicateKeepRule(workspaceID: string, rule: string): Promise<void>;
   RecomputePerceptualDuplicates(workspaceID: string, similarityPercent: number): Promise<DuplicateGroupDTO[]>;
   SetDuplicateMemberDecision(groupID: string, mediaID: string, decision: string): Promise<void>;
   SetDuplicateDecisionForMedia(workspaceID: string, mediaID: string, decision: string): Promise<void>;
