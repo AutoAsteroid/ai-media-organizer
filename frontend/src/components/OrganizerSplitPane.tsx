@@ -733,7 +733,7 @@ export function OrganizerSplitPane({
           </div>
         )}
 
-        {selectedManualIDs.length > 0 && (
+        {filteredItems.length > 0 && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-700/60 bg-emerald-950/35 px-3.5 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-emerald-300">{selectedManualIDs.length} selected for manual assignment:</span>
@@ -762,8 +762,17 @@ export function OrganizerSplitPane({
               </button>
               <button
                 type="button"
+                disabled={manualBusy || filteredItems.every((item) => selectedManualIDs.includes(item.media_id))}
+                onClick={() => setSelectedManualIDs(filteredItems.map((item) => item.media_id))}
+                className="rounded px-2 py-1 text-emerald-200 hover:bg-emerald-900/60 hover:text-white disabled:opacity-40"
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                disabled={manualBusy || selectedManualIDs.length === 0}
                 onClick={() => setSelectedManualIDs([])}
-                className="rounded px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                className="rounded px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40"
               >
                 Clear
               </button>
@@ -1388,7 +1397,7 @@ function MediaCard({
               <Lock className="h-3 w-3" />
             </span>
           )}
-          {selectable && !isDuplicate && (
+          {selectable && (
             <button
               type="button"
               onClick={(e) => {
