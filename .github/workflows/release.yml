@@ -1,0 +1,97 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows/amd64
+            artifact_name: ai-media-organizer-windows-amd64
+          - os: macos-latest
+            platform: darwin/universal
+            artifact_name: ai-media-organizer-macos-universal
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Wails binary
+        run: wails build -clean -platform ${{ matrix.platform }}
+
+      - name: Package Windows release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/stage
+          Copy-Item build/bin/*.exe dist/stage/
+          if (Test-Path sidecar) { Copy-Item -Recurse sidecar dist/stage/sidecar }
+          if (Test-Path README.md) { Copy-Item README.md dist/stage/ }
+          Compress-Archive -Path dist/stage/* -DestinationPath dist/${{ matrix.artifact_name }}.zip
+
+      - name: Package macOS release
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist/stage
+          cp -R build/bin/*.app dist/stage/
+          if [ -d sidecar ]; then cp -R sidecar dist/stage/sidecar; fi
+          if [ -f README.md ]; then cp README.md dist/stage/; fi
+          cd dist/stage && zip -ry ../${{ matrix.artifact_name }}.zip .
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}.zip
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*.zip
+          
