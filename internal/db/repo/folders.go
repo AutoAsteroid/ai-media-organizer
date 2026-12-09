@@ -490,6 +490,14 @@ func (r *Repo) DeleteAssignment(ctx context.Context, mediaID string) error {
 	return requireOneRow(res)
 }
 
+// ClearAssignment removes a virtual assignment when present and is idempotent.
+func (r *Repo) ClearAssignment(ctx context.Context, mediaID string) error {
+	if _, err := r.sql.ExecContext(ctx, `DELETE FROM assignments WHERE media_id = ?`, mediaID); err != nil {
+		return fmt.Errorf("repo: clear assignment: %w", err)
+	}
+	return nil
+}
+
 func scanFolder(r rowScanner) (db.Folder, error) {
 	var f db.Folder
 	var parentID, textModel, centroidAt sql.NullString

@@ -57,6 +57,8 @@ const MIN_MATCH_HELP =
   "Minimum AI similarity required to place a file in a folder. Lower = sorts more files; higher = sends uncertain files to Review. (For CLIP/SigLIP, 18%–24% is typical.)";
 const LEAD_MARGIN_HELP =
   "How far ahead the #1 folder must beat the #2 runner-up so close ties go to Review instead of guessing.";
+const UNASSIGNED_TARGET = "__unassigned__";
+const DUPLICATES_TARGET = "__duplicates__";
 
 export function OrganizerSplitPane({
   view,
@@ -472,26 +474,47 @@ export function OrganizerSplitPane({
     [sortedFolders],
   );
   const effectiveManualTarget =
-    manualTargetFolderID && assignableFolders.some((f) => f.id === manualTargetFolderID)
+    manualTargetFolderID === UNASSIGNED_TARGET || manualTargetFolderID === DUPLICATES_TARGET
       ? manualTargetFolderID
-      : assignableFolders[0]?.id || "";
-
+      : manualTargetFolderID && assignableFolders.some((f) => f.id === manualTargetFolderID)
+      ? manualTargetFolderID
+      : assignableFolders[0]?.id || UNASSIGNED_TARGET;
+  const selectedItems = selectedManualIDs
+    .map((mediaID) => view.items.find((item) => item.media_id === mediaID))
+    .filter((item): item is OrganizerItemDTO => Boolean(item));
   const handleAssignSelectedManual = async () => {
     if (selectedManualIDs.length === 0 || !effectiveManualTarget) return;
     setManualBusy(true);
     try {
       let latestView: WorkspaceViewDTO | null = null;
       for (const mid of selectedManualIDs) {
-        latestView = await backend().AssignManual(
-          view.workspace.id,
-          mid,
-          effectiveManualTarget,
-          false,
-          classifyOpts(),
-        );
+        latestView = effectiveManualTarget === UNASSIGNED_TARGET
+          ? await backend().UnassignManual(view.workspace.id, mid)
+          : await backend().AssignManual(
+              view.workspace.id,
+              mid,
+              effectiveManualTarget,
+              false,
+              classifyOpts(),
+            );
       }
       setSelectedManualIDs([]);
       if (latestView) onViewChange(latestView);
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
+  const handleTriageSelectedDuplicates = async (decision: "skip_on_apply" | "quarantine") => {
+    if (manualBusy || selectedItems.length === 0) return;
+    setManualBusy(true);
+    try {
+      for (const item of selectedItems) {
+        await backend().SetDuplicateDecisionForMedia(view.workspace.id, item.media_id, decision);
+      }
+      const triagedIDs = new Set(selectedItems.map((item) => item.media_id));
+      setSelectedManualIDs((current) => current.filter((mediaID) => !triagedIDs.has(mediaID)));
+      onRefresh();
     } finally {
       setManualBusy(false);
     }
@@ -742,24 +765,50 @@ export function OrganizerSplitPane({
                 onChange={(e) => setManualTargetFolderID(e.target.value)}
                 className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
               >
-                {assignableFolders.length === 0 ? (
+                <option value={UNASSIGNED_TARGET}>Unassigned</option>
+                {assignableFolders.filter((f) => !isReviewFolder(f)).length === 0 ? (
                   <option value="">Create a folder first</option>
                 ) : (
-                  assignableFolders.map((f) => (
+                  assignableFolders.filter((f) => !isReviewFolder(f)).map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.rel_path || f.name}
                     </option>
                   ))
                 )}
+                <option value={DUPLICATES_TARGET}>Duplicates</option>
+                {assignableFolders.filter(isReviewFolder).map((f) => (
+                  <option key={f.id} value={f.id}>{f.rel_path || f.name}</option>
+                ))}
               </select>
-              <button
-                type="button"
-                disabled={manualBusy || !effectiveManualTarget}
-                onClick={() => void handleAssignSelectedManual()}
-                className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-              >
-                {manualBusy ? "Assigning..." : "Assign Manually"}
-              </button>
+              {effectiveManualTarget === DUPLICATES_TARGET ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={manualBusy || selectedItems.length === 0}
+                    onClick={() => void handleTriageSelectedDuplicates("skip_on_apply")}
+                    className="rounded bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    Skip
+                  </button>
+                  <button
+                    type="button"
+                    disabled={manualBusy || selectedItems.length === 0}
+                    onClick={() => void handleTriageSelectedDuplicates("quarantine")}
+                    className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                  >
+                    Quarantine
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={manualBusy || !effectiveManualTarget}
+                  onClick={() => void handleAssignSelectedManual()}
+                  className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {manualBusy ? "Assigning..." : effectiveManualTarget === UNASSIGNED_TARGET ? "Set Unassigned" : "Assign Manually"}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={manualBusy || filteredItems.every((item) => selectedManualIDs.includes(item.media_id))}

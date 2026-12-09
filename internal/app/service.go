@@ -645,6 +645,53 @@ func (s *Service) SetDuplicateMemberDecision(groupID, mediaID, decision string) 
 	return s.repo.SetMediaSkipOnApply(ctx, mediaID, dec == db.DecisionSkipOnApply)
 }
 
+// SetDuplicateDecisionForMedia queues an item for Skip or Quarantine on Apply.
+// Items without an existing duplicate membership can still be explicitly
+// routed to Duplicates or skipped by the user from Virtual Organizer.
+func (s *Service) SetDuplicateDecisionForMedia(workspaceID, mediaID, decision string) error {
+	ctx := s.bgCtx()
+	dec := db.DuplicateDecision(decision)
+	if dec != db.DecisionKeep && dec != db.DecisionSkipOnApply && dec != db.DecisionQuarantine && dec != db.DecisionUndecided {
+		return fmt.Errorf("app: invalid duplicate decision %q", decision)
+	}
+	if _, err := s.repo.GetWorkspace(ctx, workspaceID); err != nil {
+		return err
+	}
+	item, err := s.repo.GetMediaItem(ctx, mediaID)
+	if err != nil {
+		return err
+	}
+	if item.WorkspaceID != workspaceID {
+		return fmt.Errorf("app: media item %q is outside workspace %q", mediaID, workspaceID)
+	}
+	hasMembership, err := s.repo.HasDuplicateMembership(ctx, mediaID)
+	if err != nil {
+		return err
+	}
+	if hasMembership {
+		return s.repo.SetDuplicateMemberDecisionByMediaID(ctx, mediaID, dec)
+	}
+	if dec == db.DecisionSkipOnApply {
+		return s.repo.SetMediaSkipOnApply(ctx, mediaID, true)
+	}
+	if dec == db.DecisionQuarantine {
+		dupFolder, err := s.repo.EnsureDuplicatesFolder(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		folderID := dupFolder.ID
+		if err := s.repo.UpsertAssignments(ctx, []db.Assignment{{
+			MediaID: mediaID, WorkspaceID: workspaceID, FolderID: &folderID,
+			Source: db.SourceManual, Confidence: 1, Margin: 1,
+			IsLocked: true, ProposedRelPath: "Duplicates/" + item.Filename,
+		}}, false); err != nil {
+			return err
+		}
+		return s.repo.SetMediaSkipOnApply(ctx, mediaID, false)
+	}
+	return s.repo.SetMediaSkipOnApply(ctx, mediaID, false)
+}
+
 // QuarantineDuplicates moves selected duplicate media items (and companion sidecars)
 // into <destination>/Duplicates/ and recomputes duplicate groups excluding quarantined files.
 func (s *Service) QuarantineDuplicates(workspaceID string, mediaIDs []string) (fsops.BatchResult, error) {
@@ -784,7 +831,11 @@ func (s *Service) GetWorkspaceView(workspaceID string) (WorkspaceViewDTO, error)
 		} else if it.SkipOnApply {
 			duplicateDecision = db.DecisionSkipOnApply
 		}
-		virtualDuplicate := !isSelfDuplicate && (it.SkipOnApply || duplicateDecision == db.DecisionQuarantine)
+		assignedToDuplicates := a.FolderID != nil && *a.FolderID == dupFolder.ID
+		if !isSelfDuplicate && !it.SkipOnApply && assignedToDuplicates {
+			duplicateDecision = db.DecisionQuarantine
+		}
+		virtualDuplicate := !isSelfDuplicate && (it.SkipOnApply || duplicateDecision == db.DecisionQuarantine || assignedToDuplicates)
 		fid := ""
 		source := string(a.Source)
 		proposedRelPath := a.ProposedRelPath
@@ -1250,6 +1301,22 @@ func (s *Service) AssignManual(workspaceID, mediaID, folderID string, markAsSeed
 	if err := s.repo.MarkDuplicateMemberKeptByMediaID(s.bgCtx(), mediaID); err != nil {
 		return WorkspaceViewDTO{}, err
 	}
+	return s.GetWorkspaceView(workspaceID)
+}
+
+// UnassignManual removes an item's virtual category assignment, leaving it
+// untouched at its source path when Apply runs.
+func (s *Service) UnassignManual(workspaceID, mediaID string) (WorkspaceViewDTO, error) {
+	if _, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	if err := s.repo.ClearAssignment(s.bgCtx(), mediaID); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	if err := s.repo.SetDuplicateMemberDecisionByMediaID(s.bgCtx(), mediaID, db.DecisionUndecided); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	s.invalidateSession(workspaceID)
 	return s.GetWorkspaceView(workspaceID)
 }
 

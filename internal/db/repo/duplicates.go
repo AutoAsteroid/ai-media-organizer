@@ -267,11 +267,46 @@ func (r *Repo) SetDuplicateMemberDecision(
 // membership of a manually reassigned media item. The item remains in its
 // duplicate cluster for lineage, but no longer appears as a triage candidate.
 func (r *Repo) MarkDuplicateMemberKeptByMediaID(ctx context.Context, mediaID string) error {
-	if _, err := r.sql.ExecContext(ctx, `
-		UPDATE duplicate_members SET decision = ? WHERE media_id = ?`, string(db.DecisionKeep), mediaID); err != nil {
-		return fmt.Errorf("repo: mark duplicate member kept: %w", err)
+	return r.SetDuplicateMemberDecisionByMediaID(ctx, mediaID, db.DecisionKeep)
+}
+
+// SetDuplicateMemberDecisionByMediaID sets a triage state across every
+// duplicate group containing the item. Items without a duplicate membership
+// are allowed for keep/undecided, which makes manual unassignment safe.
+func (r *Repo) SetDuplicateMemberDecisionByMediaID(ctx context.Context, mediaID string, decision db.DuplicateDecision) error {
+	if decision != db.DecisionKeep && decision != db.DecisionSkipOnApply && decision != db.DecisionQuarantine && decision != db.DecisionUndecided {
+		return fmt.Errorf("repo: invalid duplicate decision %q", decision)
 	}
-	return r.SetMediaSkipOnApply(ctx, mediaID, false)
+	if decision != db.DecisionKeep {
+		var isSelfLinked bool
+		if err := r.sql.QueryRowContext(ctx, `
+			SELECT EXISTS(SELECT 1 FROM media_items WHERE id = ? AND duplicate_of_media_id = ?)
+		`, mediaID, mediaID).Scan(&isSelfLinked); err != nil {
+			return fmt.Errorf("repo: check duplicate lineage: %w", err)
+		}
+		if isSelfLinked {
+			if decision == db.DecisionUndecided {
+				decision = db.DecisionKeep
+			} else {
+				return fmt.Errorf("repo: cannot triage an item linked as a duplicate of itself")
+			}
+		}
+	}
+	_, err := r.sql.ExecContext(ctx, `UPDATE duplicate_members SET decision = ? WHERE media_id = ?`, string(decision), mediaID)
+	if err != nil {
+		return fmt.Errorf("repo: set duplicate member decision by media: %w", err)
+	}
+	return r.SetMediaSkipOnApply(ctx, mediaID, decision == db.DecisionSkipOnApply)
+}
+
+// HasDuplicateMembership reports whether a media item currently belongs to a
+// persisted duplicate group.
+func (r *Repo) HasDuplicateMembership(ctx context.Context, mediaID string) (bool, error) {
+	var exists bool
+	if err := r.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM duplicate_members WHERE media_id = ?)`, mediaID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("repo: check duplicate membership: %w", err)
+	}
+	return exists, nil
 }
 
 // SetDuplicateGroupResolved updates a group's chosen keeper and resolved state.

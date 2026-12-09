@@ -201,6 +201,15 @@ func PlanApply(
 			}
 		}
 	}
+	for mediaID, assignment := range assignByMedia {
+		if assignment.FolderID == nil {
+			continue
+		}
+		folder, ok := folderByID[*assignment.FolderID]
+		if ok && folder.IsSystem && strings.EqualFold(strings.TrimSpace(folder.Name), "Duplicates") {
+			quarantineOnApply[mediaID] = true
+		}
+	}
 	// Sort deterministically so collision numbering is repeatable across runs.
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].SourcePath < items[j].SourcePath

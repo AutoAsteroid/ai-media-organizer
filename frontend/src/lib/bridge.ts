@@ -44,6 +44,7 @@ interface WailsServiceBinding {
   GetDuplicateGroups(workspaceID: string, groupType: string): Promise<DuplicateGroupDTO[]>;
   RecomputePerceptualDuplicates(workspaceID: string, similarityPercent: number): Promise<DuplicateGroupDTO[]>;
   SetDuplicateMemberDecision(groupID: string, mediaID: string, decision: string): Promise<void>;
+  SetDuplicateDecisionForMedia(workspaceID: string, mediaID: string, decision: string): Promise<void>;
   QuarantineDuplicates(workspaceID: string, mediaIDs: string[]): Promise<BatchResult>;
   PurgeQuarantine(workspaceID: string, confirmed: boolean): Promise<PurgeResult>;
   GetWorkspaceView(workspaceID: string): Promise<WorkspaceViewDTO>;
@@ -55,6 +56,7 @@ interface WailsServiceBinding {
   DeleteRule(workspaceID: string, ruleID: string): Promise<void>;
   ClassifyWorkspace(workspaceID: string, req: ClassifyRequest): Promise<WorkspaceViewDTO>;
   AssignManual(workspaceID: string, mediaID: string, folderID: string, markAsSeed: boolean, req: ClassifyRequest): Promise<WorkspaceViewDTO>;
+  UnassignManual(workspaceID: string, mediaID: string): Promise<WorkspaceViewDTO>;
   PlanApply(workspaceID: string, mode: string, skipReview: boolean): Promise<DryRunPlan>;
   ExecuteApply(workspaceID: string, mode: string, skipReview: boolean): Promise<BatchResult>;
   ListBatches(workspaceID: string): Promise<ApplyBatch[]>;
