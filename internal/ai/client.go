@@ -193,6 +193,12 @@ func (c *HTTPClient) EnsureModel(
 
 // EmbedImages embeds image file paths in configured BatchSize chunks.
 func (c *HTTPClient) EmbedImages(ctx context.Context, paths []string) (EmbeddingBatchResult, error) {
+	return c.EmbedImagesWithProgress(ctx, paths, nil)
+}
+
+// EmbedImagesWithProgress embeds image paths in configured BatchSize chunks and
+// reports the number of paths completed after each successful request.
+func (c *HTTPClient) EmbedImagesWithProgress(ctx context.Context, paths []string, progressFn func(processed, total int)) (EmbeddingBatchResult, error) {
 	if len(paths) == 0 {
 		return EmbeddingBatchResult{}, nil
 	}
@@ -226,6 +232,9 @@ func (c *HTTPClient) EmbedImages(ctx context.Context, paths []string) (Embedding
 			}
 		}
 		result.Failed = append(result.Failed, chunkRes.Failed...)
+		if progressFn != nil {
+			progressFn(end, len(paths))
+		}
 	}
 	return result, nil
 }

@@ -171,12 +171,24 @@ func TestHTTPClientConsentProgressAndBatching(t *testing.T) {
 	}
 
 	// Batching check: 5 paths with BatchSize=2 => 3 HTTP calls.
-	res, err := client.EmbedImages(ctx, []string{"1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"})
+	var embedProgress [][2]int
+	res, err := client.EmbedImagesWithProgress(ctx, []string{"1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"}, func(processed, total int) {
+		embedProgress = append(embedProgress, [2]int{processed, total})
+	})
 	if err != nil {
 		t.Fatalf("EmbedImages: %v", err)
 	}
 	if len(res.Vectors) != 5 || imageCalls.Load() != 3 {
 		t.Fatalf("expected 5 vectors across 3 batches, got %d vectors in %d calls", len(res.Vectors), imageCalls.Load())
+	}
+	wantProgress := [][2]int{{2, 5}, {4, 5}, {5, 5}}
+	if len(embedProgress) != len(wantProgress) {
+		t.Fatalf("expected progress after each batch, got %v", embedProgress)
+	}
+	for i := range wantProgress {
+		if embedProgress[i] != wantProgress[i] {
+			t.Fatalf("progress[%d] = %v, want %v", i, embedProgress[i], wantProgress[i])
+		}
 	}
 
 	tvecs, err := client.EmbedTexts(ctx, []string{"Travel"})

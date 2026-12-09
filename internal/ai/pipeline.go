@@ -206,7 +206,24 @@ func EmbedWorkspaceMedia(
 		opts.ProgressFn(EmbedProgress{Processed: 0, Total: totalMedia, Current: "Embedding media..."})
 	}
 
-	batchRes, err := embedder.EmbedImages(ctx, imagePaths)
+	var batchRes EmbeddingBatchResult
+	if progressEmbedder, ok := embedder.(interface {
+		EmbedImagesWithProgress(context.Context, []string, func(processed, total int)) (EmbeddingBatchResult, error)
+	}); ok {
+		batchRes, err = progressEmbedder.EmbedImagesWithProgress(ctx, imagePaths, func(processedPaths, totalPaths int) {
+			if opts.ProgressFn == nil || totalPaths == 0 {
+				return
+			}
+			processedMedia := processedPaths * totalMedia / totalPaths
+			// Keep the final completion event for after all results are persisted.
+			if processedMedia >= totalMedia {
+				processedMedia = totalMedia - 1
+			}
+			opts.ProgressFn(EmbedProgress{Processed: processedMedia, Total: totalMedia, Current: "Embedding media..."})
+		})
+	} else {
+		batchRes, err = embedder.EmbedImages(ctx, imagePaths)
+	}
 	if err != nil {
 		return summary, err
 	}
