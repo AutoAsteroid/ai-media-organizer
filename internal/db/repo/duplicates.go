@@ -299,6 +299,38 @@ func (r *Repo) SetDuplicateMemberDecisionByMediaID(ctx context.Context, mediaID 
 	return r.SetMediaSkipOnApply(ctx, mediaID, decision == db.DecisionSkipOnApply)
 }
 
+// SetDuplicateMemberDecisionForMediaIDs applies one virtual decision to a
+// batch while keeping duplicate_members and media_items.skip_on_apply aligned.
+func (r *Repo) SetDuplicateMemberDecisionForMediaIDs(ctx context.Context, mediaIDs []string, decision db.DuplicateDecision) error {
+	if decision != db.DecisionKeep && decision != db.DecisionSkipOnApply && decision != db.DecisionQuarantine && decision != db.DecisionUndecided {
+		return fmt.Errorf("repo: invalid duplicate decision %q", decision)
+	}
+	if len(mediaIDs) == 0 {
+		return nil
+	}
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		members, err := tx.PrepareContext(ctx, `UPDATE duplicate_members SET decision = CASE WHEN ? = 'undecided' AND EXISTS (SELECT 1 FROM media_items WHERE id = ? AND duplicate_of_media_id = ?) THEN 'keep' ELSE ? END WHERE media_id = ?`)
+		if err != nil {
+			return err
+		}
+		defer members.Close()
+		skip, err := tx.PrepareContext(ctx, `UPDATE media_items SET skip_on_apply = ? WHERE id = ?`)
+		if err != nil {
+			return err
+		}
+		defer skip.Close()
+		for _, id := range mediaIDs {
+			if _, err := members.ExecContext(ctx, string(decision), id, id, string(decision), id); err != nil {
+				return err
+			}
+			if _, err := skip.ExecContext(ctx, boolToInt(decision == db.DecisionSkipOnApply), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // HasDuplicateMembership reports whether a media item currently belongs to a
 // persisted duplicate group.
 func (r *Repo) HasDuplicateMembership(ctx context.Context, mediaID string) (bool, error) {

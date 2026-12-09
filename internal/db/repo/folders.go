@@ -498,6 +498,26 @@ func (r *Repo) ClearAssignment(ctx context.Context, mediaID string) error {
 	return nil
 }
 
+// ClearAssignments removes virtual assignments for a batch in one transaction.
+func (r *Repo) ClearAssignments(ctx context.Context, mediaIDs []string) error {
+	if len(mediaIDs) == 0 {
+		return nil
+	}
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `DELETE FROM assignments WHERE media_id = ?`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, id := range mediaIDs {
+			if _, err := stmt.ExecContext(ctx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func scanFolder(r rowScanner) (db.Folder, error) {
 	var f db.Folder
 	var parentID, textModel, centroidAt sql.NullString

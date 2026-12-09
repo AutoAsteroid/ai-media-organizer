@@ -486,20 +486,11 @@ export function OrganizerSplitPane({
     if (selectedManualIDs.length === 0 || !effectiveManualTarget) return;
     setManualBusy(true);
     try {
-      let latestView: WorkspaceViewDTO | null = null;
-      for (const mid of selectedManualIDs) {
-        latestView = effectiveManualTarget === UNASSIGNED_TARGET
-          ? await backend().UnassignManual(view.workspace.id, mid)
-          : await backend().AssignManual(
-              view.workspace.id,
-              mid,
-              effectiveManualTarget,
-              false,
-              classifyOpts(),
-            );
-      }
+      const latestView = effectiveManualTarget === UNASSIGNED_TARGET
+        ? await backend().UnassignManualBatch(view.workspace.id, selectedManualIDs)
+        : await backend().AssignManualBatch(view.workspace.id, selectedManualIDs, effectiveManualTarget);
       setSelectedManualIDs([]);
-      if (latestView) onViewChange(latestView);
+      onViewChange(latestView);
     } finally {
       setManualBusy(false);
     }

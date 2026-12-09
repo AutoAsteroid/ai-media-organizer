@@ -1347,6 +1347,71 @@ func (s *Service) AssignManual(workspaceID, mediaID, folderID string, markAsSeed
 	return s.GetWorkspaceView(workspaceID)
 }
 
+// AssignManualBatch applies one virtual folder target to many selected items
+// with a single binding call and one workspace refresh. Bulk assignment does
+// not mark Teach-by-Example seeds, so it does not need a full reclassification.
+func (s *Service) AssignManualBatch(workspaceID string, mediaIDs []string, folderID string) (WorkspaceViewDTO, error) {
+	ctx := s.bgCtx()
+	ws, err := s.repo.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	target, err := s.repo.GetFolder(ctx, folderID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	if target.WorkspaceID != workspaceID {
+		return WorkspaceViewDTO{}, fmt.Errorf("app: target folder is outside workspace")
+	}
+	if target.IsSystem && target.Name == "Duplicates" {
+		return WorkspaceViewDTO{}, errors.New("app: use Duplicates Review to quarantine duplicate files")
+	}
+	items, err := s.repo.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: workspaceID, Status: db.MediaStatusActive})
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	byID := make(map[string]db.MediaItem, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	folders, err := s.repo.ListFolders(ctx, workspaceID)
+	if err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	paths := classifier.BuildFolderPaths(folders)
+	source := db.SourceManual
+	locked := true
+	if target.IsSystem {
+		source = db.SourceReview
+		locked = false
+	}
+	folderIDCopy := target.ID
+	now := time.Now().UTC()
+	assignments := make([]db.Assignment, 0, len(mediaIDs))
+	ids := make([]string, 0, len(mediaIDs))
+	seen := make(map[string]struct{}, len(mediaIDs))
+	for _, id := range mediaIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		item, ok := byID[id]
+		if !ok {
+			return WorkspaceViewDTO{}, fmt.Errorf("app: media item %q is not active in workspace %q", id, workspaceID)
+		}
+		assignments = append(assignments, db.Assignment{MediaID: id, WorkspaceID: workspaceID, FolderID: &folderIDCopy, Source: source, Confidence: 1, Margin: 1, IsLocked: locked, ProposedRelPath: filepath.ToSlash(filepath.Join(paths[target.ID], item.Filename)), UpdatedAt: now})
+		ids = append(ids, id)
+	}
+	if err := s.repo.UpsertAssignments(ctx, assignments, false); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	if err := s.repo.SetDuplicateMemberDecisionForMediaIDs(ctx, ids, db.DecisionKeep); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	s.invalidateSession(ws.ID)
+	return s.GetWorkspaceView(workspaceID)
+}
+
 // UnassignManual removes an item's virtual category assignment, leaving it
 // untouched at its source path when Apply runs.
 func (s *Service) UnassignManual(workspaceID, mediaID string) (WorkspaceViewDTO, error) {
@@ -1357,6 +1422,23 @@ func (s *Service) UnassignManual(workspaceID, mediaID string) (WorkspaceViewDTO,
 		return WorkspaceViewDTO{}, err
 	}
 	if err := s.repo.SetDuplicateMemberDecisionByMediaID(s.bgCtx(), mediaID, db.DecisionUndecided); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	s.invalidateSession(workspaceID)
+	return s.GetWorkspaceView(workspaceID)
+}
+
+// UnassignManualBatch removes virtual assignments for multiple selected items
+// and refreshes the workspace only once.
+func (s *Service) UnassignManualBatch(workspaceID string, mediaIDs []string) (WorkspaceViewDTO, error) {
+	ctx := s.bgCtx()
+	if _, err := s.repo.GetWorkspace(ctx, workspaceID); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	if err := s.repo.ClearAssignments(ctx, mediaIDs); err != nil {
+		return WorkspaceViewDTO{}, err
+	}
+	if err := s.repo.SetDuplicateMemberDecisionForMediaIDs(ctx, mediaIDs, db.DecisionUndecided); err != nil {
 		return WorkspaceViewDTO{}, err
 	}
 	s.invalidateSession(workspaceID)

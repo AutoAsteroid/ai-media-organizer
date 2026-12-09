@@ -57,7 +57,9 @@ interface WailsServiceBinding {
   DeleteRule(workspaceID: string, ruleID: string): Promise<void>;
   ClassifyWorkspace(workspaceID: string, req: ClassifyRequest): Promise<WorkspaceViewDTO>;
   AssignManual(workspaceID: string, mediaID: string, folderID: string, markAsSeed: boolean, req: ClassifyRequest): Promise<WorkspaceViewDTO>;
+  AssignManualBatch(workspaceID: string, mediaIDs: string[], folderID: string): Promise<WorkspaceViewDTO>;
   UnassignManual(workspaceID: string, mediaID: string): Promise<WorkspaceViewDTO>;
+  UnassignManualBatch(workspaceID: string, mediaIDs: string[]): Promise<WorkspaceViewDTO>;
   PlanApply(workspaceID: string, mode: string, skipReview: boolean): Promise<DryRunPlan>;
   ExecuteApply(workspaceID: string, mode: string, skipReview: boolean): Promise<BatchResult>;
   ListBatches(workspaceID: string): Promise<ApplyBatch[]>;
