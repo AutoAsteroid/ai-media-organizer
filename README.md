@@ -4,7 +4,11 @@
 
 A local desktop organizer for photos, videos, GIFs, and documents. Sort messy folders with local vision models, catch exact and visual duplicates, batch-rename with live collision checks, and group photos into trips—all in a safe virtual preview before a single file is touched on disk.
 
-![Local AI Media Organizer Preview](.github/assets/preview.gif)
+<p align="center">
+  <img src=".github/assets/preview.gif" alt="Local AI Media Organizer Preview" />
+  <br />
+  <em>Preview using 30,000+ sample images from the <a href="https://www.kaggle.com/datasets/hsankesara/flickr-image-dataset">Flickr Image Dataset</a> on Kaggle.</em>
+</p>
 
 ## Download
 
