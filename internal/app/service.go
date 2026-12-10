@@ -677,6 +677,7 @@ func (s *Service) SetDuplicateKeepRule(workspaceID, rule string) error {
 	if err != nil {
 		return err
 	}
+	selections := make([]repo.DuplicateKeeperSelection, 0, len(groups))
 	for _, group := range groups {
 		candidates := make([]db.MediaItem, 0, len(group.Members))
 		for _, member := range group.Members {
@@ -694,11 +695,9 @@ func (s *Service) SetDuplicateKeepRule(workspaceID, rule string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.repo.SetDuplicateGroupKeeper(ctx, group.Group.ID, keeper); err != nil {
-			return err
-		}
+		selections = append(selections, repo.DuplicateKeeperSelection{GroupID: group.Group.ID, KeeperID: keeper, KeeperName: byID[keeper].Filename})
 	}
-	return nil
+	return s.repo.SetDuplicateGroupKeepers(ctx, selections)
 }
 
 // SetDuplicateMemberDecision updates keep/quarantine decision for a duplicate member.

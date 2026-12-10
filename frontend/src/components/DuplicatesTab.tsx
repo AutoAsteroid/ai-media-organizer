@@ -11,7 +11,7 @@ interface Props {
   similarityPercent: number;
   onRefresh: () => void | Promise<void>;
   onRefreshGroups: () => Promise<void>;
-  onSimilarityChange: (pct: number) => void;
+  onSimilarityChange: (pct: number, keepRule: "best_visual_quality" | "highest_pixel_resolution") => void;
 }
 
 const PRESETS = [
@@ -36,10 +36,12 @@ export function DuplicatesTab({
   const [selected, setSelected] = useState<string[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [page, setPage] = useState(1);
+  const [expandedMembers, setExpandedMembers] = useState<Record<string, number>>({});
   const pageSize = 25;
+  const memberPageSize = 24;
   const decisionQueues = useRef(new Map<string, Promise<void>>());
   const triageInFlight = useRef(false);
-  const initialKeepRuleWorkspace = useRef("");
+  const similarityDebounceRef = useRef<number | null>(null);
   const [keepOverrideGroups, setKeepOverrideGroups] = useState<Set<string>>(() => new Set());
   const [decisionOverrides, setDecisionOverrides] = useState<Record<string, DuplicateGroupDTO["members"][number]["decision"]>>({});
 
@@ -67,15 +69,10 @@ export function DuplicatesTab({
     });
   }, [groups]);
 
-  useEffect(() => {
-    if (!workspaceID || initialKeepRuleWorkspace.current === workspaceID) return;
-    initialKeepRuleWorkspace.current = workspaceID;
-    setBusy(true);
-    void backend().SetDuplicateKeepRule(workspaceID, "best_visual_quality")
-      .then(onRefreshGroups)
-      .catch((e) => setBanner(`Could not calculate suggested keepers: ${String(e)}`))
-      .finally(() => setBusy(false));
-  }, [workspaceID]);
+  useEffect(() => { setExpandedMembers({}); }, [workspaceID]);
+  useEffect(() => () => {
+    if (similarityDebounceRef.current !== null) window.clearTimeout(similarityDebounceRef.current);
+  }, []);
 
   const statusCounts = useMemo(() => {
     const count = (matches: (decision: string) => boolean) => new Set(
@@ -117,11 +114,37 @@ export function DuplicatesTab({
   const pageCount = Math.max(1, Math.ceil(visibleGroups.length / pageSize));
   useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
   const pageGroups = visibleGroups.slice((page - 1) * pageSize, page * pageSize);
+  const renderedMembers = (group: DuplicateGroupDTO) => {
+    const limit = expandedMembers[group.id] ?? memberPageSize;
+    const keeperIndex = group.members.findIndex(member => member.media_id === group.keeper_media_id);
+    if (keeperIndex < 0) return group.members.slice(0, limit);
+    const members = [group.members[keeperIndex]];
+    for (let index = 0; index < group.members.length && members.length < limit; index++) {
+      if (index !== keeperIndex) members.push(group.members[index]);
+    }
+    return members;
+  };
+
+  const scheduleSimilarityChange = (pct: number) => {
+    if (similarityDebounceRef.current !== null) window.clearTimeout(similarityDebounceRef.current);
+    similarityDebounceRef.current = window.setTimeout(() => {
+      similarityDebounceRef.current = null;
+      onSimilarityChange(pct, keepRule);
+    }, 250);
+  };
+
+  const applySimilarityPreset = (pct: number) => {
+    if (similarityDebounceRef.current !== null) {
+      window.clearTimeout(similarityDebounceRef.current);
+      similarityDebounceRef.current = null;
+    }
+    onSimilarityChange(pct, keepRule);
+  };
 
   const previewItems = useMemo<PreviewMediaItem[]>(() => {
     const items: PreviewMediaItem[] = [];
-    for (const g of visibleGroups) {
-      for (const m of g.members) {
+    for (const g of pageGroups) {
+      for (const m of renderedMembers(g)) {
         items.push({
           id: `${g.id}:${m.media_id}`,
           filename: m.filename,
@@ -144,7 +167,7 @@ export function DuplicatesTab({
       }
     }
     return items;
-  }, [visibleGroups]);
+  }, [pageGroups, expandedMembers]);
 
   const queuedGroups = visibleGroups;
 
@@ -286,7 +309,7 @@ export function DuplicatesTab({
               min={60}
               max={100}
               value={similarityPercent}
-              onChange={(e) => onSimilarityChange(Number(e.target.value))}
+              onChange={(e) => scheduleSimilarityChange(Number(e.target.value))}
               className="w-28 accent-indigo-500"
             />
             <span className="w-10 text-right font-mono text-xs text-indigo-300">{similarityPercent}%</span>
@@ -294,7 +317,7 @@ export function DuplicatesTab({
               {PRESETS.map((p) => (
                 <button
                   key={p.pct}
-                  onClick={() => onSimilarityChange(p.pct)}
+                  onClick={() => applySimilarityPreset(p.pct)}
                   className={`rounded px-2 py-0.5 text-[11px] ${
                     similarityPercent === p.pct ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                   }`}
@@ -353,10 +376,12 @@ export function DuplicatesTab({
                 <span className="text-slate-400">{g.members.length} files</span>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {g.members.map((m) => {
+                {(() => {
+                  const keeperMember = g.members.find(member => member.media_id === g.keeper_media_id);
+                  return renderedMembers(g).map((m) => {
                   const keep = m.decision === "keep";
                   const selectionKey = `${g.id}:${m.media_id}`;
-                  const keeper = g.members.find((member) => member.media_id === g.keeper_media_id && member.media_id !== m.media_id);
+                  const keeper = keeperMember?.media_id !== m.media_id ? keeperMember : undefined;
                   const duplicateOf = m.duplicate_of_media_id !== m.media_id
                     ? m.duplicate_of_filename || keeper?.filename
                     : keeper?.filename;
@@ -429,8 +454,14 @@ export function DuplicatesTab({
                       </div>
                     </div>
                   );
-                })}
+                  });
+                })()}
               </div>
+              {(expandedMembers[g.id] ?? memberPageSize) < g.members.length && (
+                <button type="button" onClick={() => setExpandedMembers(current => ({ ...current, [g.id]: (current[g.id] ?? memberPageSize) + memberPageSize }))} className="mt-3 rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800">
+                  Show more ({g.members.length - (expandedMembers[g.id] ?? memberPageSize)} remaining)
+                </button>
+              )}
             </div>
           ))}
           <PaginationBar total={queuedGroups.length} page={page} pageSize={pageSize} onPageChange={setPage} />

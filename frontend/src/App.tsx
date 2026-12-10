@@ -157,6 +157,7 @@ export default function App() {
   const [renameDraft, setRenameDraft] = useState("");
   const wsEpochRef = useRef(0);
   const dupGroupsRefreshEpochRef = useRef(0);
+  const similarityRecomputeQueueRef = useRef(Promise.resolve());
   const activeWSIDRef = useRef("");
   const autoScannedIDsRef = useRef<Set<string>>(new Set());
   const pendingAutoScanIDRef = useRef<string | null>(null);
@@ -389,12 +390,20 @@ export default function App() {
     }
   };
 
-  const handleSimilarityChange = async (pct: number) => {
+  const handleSimilarityChange = (pct: number, keepRule: "best_visual_quality" | "highest_pixel_resolution") => {
     if (!activeWS) return;
-    setActiveWS({ ...activeWS, similarity_percent: pct });
-    const updated = await backend().RecomputePerceptualDuplicates(activeWS.id, pct);
-    const exactOnly = dupGroups.filter((g) => g.group_type === "exact");
-    setDupGroups([...exactOnly, ...(updated || [])]);
+    const workspaceID = activeWS.id;
+    setActiveWS((current) => current?.id === workspaceID ? { ...current, similarity_percent: pct } : current);
+    const operation = similarityRecomputeQueueRef.current.catch(() => undefined).then(async () => {
+      await backend().RecomputePerceptualDuplicates(workspaceID, pct);
+      await backend().SetDuplicateKeepRule(workspaceID, keepRule);
+      const groups = await backend().GetDuplicateGroups(workspaceID, "");
+      if (activeWSIDRef.current === workspaceID) setDupGroups(groups || []);
+    });
+    similarityRecomputeQueueRef.current = operation.then(() => undefined, () => undefined);
+    void operation.catch((error) => {
+      if (activeWSIDRef.current === workspaceID) setStatusMsg(`Duplicate refresh failed: ${String(error)}`);
+    });
   };
 
   const handleOpenWorkspace = (ws: WorkspaceDTO) => {
@@ -766,7 +775,7 @@ export default function App() {
             similarityPercent={activeWS.similarity_percent || 90}
             onRefresh={() => refreshWorkspaceData(activeWS.id)}
             onRefreshGroups={() => refreshDuplicateGroups(activeWS.id)}
-            onSimilarityChange={(pct) => void handleSimilarityChange(pct)}
+            onSimilarityChange={(pct, keepRule) => handleSimilarityChange(pct, keepRule)}
           />
         ) : activeTab === "renamer" ? (
           <SmartRenamerTab

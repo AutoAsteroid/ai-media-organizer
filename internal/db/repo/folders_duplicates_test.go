@@ -186,6 +186,9 @@ func TestDuplicateGroups(t *testing.T) {
 	if err != nil || len(groups) != 1 || len(groups[0].Members) != 2 {
 		t.Fatalf("unexpected duplicate groups: %+v err=%v", groups, err)
 	}
+	if err := r.SetDuplicateGroupKeepers(ctx, []repo.DuplicateKeeperSelection{{GroupID: "g1", KeeperID: "d1", KeeperName: "1.jpg"}}); err != nil {
+		t.Fatalf("SetDuplicateGroupKeepers: %v", err)
+	}
 	if err := r.SetDuplicateMemberDecision(ctx, "g1", "d1", db.DecisionQuarantine); err != nil {
 		t.Fatalf("designated keeper should remain directly toggleable: %v", err)
 	}

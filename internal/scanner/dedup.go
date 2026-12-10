@@ -156,7 +156,9 @@ func FindExactDuplicates(items []db.MediaItem, priority []TieBreakerCriterion) [
 }
 
 // FindPerceptualDuplicates clusters perceptually similar images and GIFs within
-// opts.EffectiveMaxHamming() using a BK-tree and union-find connected components.
+// opts.EffectiveMaxHamming() using keeper-anchored groups. Each member must match
+// its group's keeper directly, preventing transitive similarity chains from
+// merging large sets of unrelated media.
 func FindPerceptualDuplicates(
 	items []db.MediaItem,
 	opts PerceptualConfig,
@@ -186,43 +188,42 @@ func FindPerceptualDuplicates(
 		treeRadius = min(64, maxHamming*2)
 	}
 
-	uf := newUnionFind(len(candidates))
+	// Visit the strongest deterministic keeper candidates first. Assigning each
+	// candidate once makes groups disjoint and avoids transitive chain inflation.
+	ordered := make([]int, len(candidates))
+	for i := range ordered {
+		ordered[i] = i
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		return compareCandidates(candidates[ordered[i]], candidates[ordered[j]], priority) < 0
+	})
+	assigned := make([]bool, len(candidates))
+	out := make([]db.DuplicateGroupInput, 0)
 	var nearby []int
-	for i, it := range candidates {
+	for _, keeperIdx := range ordered {
+		if assigned[keeperIdx] {
+			continue
+		}
+		keeper := candidates[keeperIdx]
+		membersIdx := []int{keeperIdx}
 		nearby = nearby[:0]
-		tree.search(primaryHash(it, opts.Mode), treeRadius, &nearby)
-		for _, j := range nearby {
-			if j <= i {
+		tree.search(primaryHash(keeper, opts.Mode), treeRadius, &nearby)
+		for _, idx := range nearby {
+			if idx == keeperIdx || assigned[idx] || !perceptualMatch(keeper, candidates[idx], opts.Mode, maxHamming) {
 				continue
 			}
-			if perceptualMatch(it, candidates[j], opts.Mode, maxHamming) {
-				uf.union(i, j)
-			}
+			assigned[idx] = true
+			membersIdx = append(membersIdx, idx)
 		}
-	}
-
-	components := make(map[int][]int)
-	for i := range candidates {
-		root := uf.find(i)
-		components[root] = append(components[root], i)
-	}
-
-	var roots []int
-	for root, idxs := range components {
-		if len(idxs) >= 2 {
-			roots = append(roots, root)
+		if len(membersIdx) < 2 {
+			assigned[keeperIdx] = true
+			continue
 		}
-	}
-	sort.Ints(roots)
-
-	out := make([]db.DuplicateGroupInput, 0, len(roots))
-	for _, root := range roots {
-		idxs := components[root]
-		grp := make([]db.MediaItem, 0, len(idxs))
-		for _, idx := range idxs {
+		assigned[keeperIdx] = true
+		grp := make([]db.MediaItem, 0, len(membersIdx))
+		for _, idx := range membersIdx {
 			grp = append(grp, candidates[idx])
 		}
-		keeper := SelectKeeper(grp, priority)
 		keeperID := keeper.ID
 
 		members := make([]db.DuplicateMember, 0, len(grp))
@@ -412,40 +413,5 @@ func (t *bkTree) search(hash uint64, maxDist int, out *[]int) {
 				stack = append(stack, child)
 			}
 		}
-	}
-}
-
-type unionFind struct {
-	parent []int
-	rank   []int
-}
-
-func newUnionFind(n int) *unionFind {
-	p := make([]int, n)
-	for i := range p {
-		p[i] = i
-	}
-	return &unionFind{parent: p, rank: make([]int, n)}
-}
-
-func (u *unionFind) find(x int) int {
-	for u.parent[x] != x {
-		u.parent[x] = u.parent[u.parent[x]]
-		x = u.parent[x]
-	}
-	return x
-}
-
-func (u *unionFind) union(a, b int) {
-	ra, rb := u.find(a), u.find(b)
-	if ra == rb {
-		return
-	}
-	if u.rank[ra] < u.rank[rb] {
-		ra, rb = rb, ra
-	}
-	u.parent[rb] = ra
-	if u.rank[ra] == u.rank[rb] {
-		u.rank[ra]++
 	}
 }

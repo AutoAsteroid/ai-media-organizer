@@ -373,3 +373,56 @@ func (r *Repo) SetDuplicateGroupKeeper(ctx context.Context, groupID, keeperID st
 		return err
 	})
 }
+
+// DuplicateKeeperSelection updates keeper decisions for many groups in one
+// transaction. Large workspaces commonly have many small duplicate groups, so
+// avoiding one transaction and validation round-trip per group keeps review
+// initialization responsive.
+type DuplicateKeeperSelection struct {
+	GroupID    string
+	KeeperID   string
+	KeeperName string
+}
+
+func (r *Repo) SetDuplicateGroupKeepers(ctx context.Context, selections []DuplicateKeeperSelection) error {
+	if len(selections) == 0 {
+		return nil
+	}
+	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		groupStmt, err := tx.PrepareContext(ctx, `UPDATE duplicate_groups SET keeper_media_id = ? WHERE id = ?`)
+		if err != nil {
+			return err
+		}
+		defer groupStmt.Close()
+		memberStmt, err := tx.PrepareContext(ctx, `UPDATE duplicate_members SET decision = CASE WHEN media_id = ? THEN 'keep' ELSE 'undecided' END WHERE group_id = ? AND decision NOT IN ('skip_on_apply', 'quarantine')`)
+		if err != nil {
+			return err
+		}
+		defer memberStmt.Close()
+		keeperStmt, err := tx.PrepareContext(ctx, `UPDATE media_items SET duplicate_of_media_id = ?, duplicate_of_filename = ?, duplicate_similarity_pct = 100 WHERE id = ?`)
+		if err != nil {
+			return err
+		}
+		defer keeperStmt.Close()
+		othersStmt, err := tx.PrepareContext(ctx, `UPDATE media_items SET duplicate_of_media_id = ?, duplicate_of_filename = ?, duplicate_similarity_pct = CASE WHEN duplicate_group_type = 'perceptual' THEN duplicate_similarity_pct ELSE 100 END WHERE id IN (SELECT media_id FROM duplicate_members WHERE group_id = ? AND media_id != ?)`)
+		if err != nil {
+			return err
+		}
+		defer othersStmt.Close()
+		for _, selection := range selections {
+			if _, err := groupStmt.ExecContext(ctx, selection.KeeperID, selection.GroupID); err != nil {
+				return err
+			}
+			if _, err := memberStmt.ExecContext(ctx, selection.KeeperID, selection.GroupID); err != nil {
+				return err
+			}
+			if _, err := keeperStmt.ExecContext(ctx, selection.KeeperID, selection.KeeperName, selection.KeeperID); err != nil {
+				return err
+			}
+			if _, err := othersStmt.ExecContext(ctx, selection.KeeperID, selection.KeeperName, selection.GroupID, selection.KeeperID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
