@@ -6,6 +6,7 @@
 *.dll
 *.so
 *.dylib
+.gocache/
 
 # Frontend dependencies & build artifacts
 /frontend/node_modules/
