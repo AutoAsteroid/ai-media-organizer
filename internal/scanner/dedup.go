@@ -2,7 +2,10 @@ package scanner
 
 import (
 	"fmt"
+	"math/bits"
+	"runtime"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
@@ -175,18 +178,26 @@ func FindPerceptualDuplicates(
 		return nil
 	}
 
-	// Build a BK-tree keyed on the primary 64-bit hash so 10k-50k queries run in ms.
-	tree := &bkTree{}
-	for idx, it := range candidates {
-		tree.insert(primaryHash(it, opts.Mode), idx)
-	}
-
-	// In MatchBothAverage mode, dp + dd <= 2*maxHamming allows dp up to 2*maxHamming
-	// when dd == 0, so widen the BK-tree prefilter to avoid false negatives.
+	// In MatchBothAverage mode, dp + dd <= 2*maxHamming allows dp up to
+	// 2*maxHamming when dd == 0, so widen the primary-hash prefilter.
 	treeRadius := maxHamming
 	if opts.Mode == MatchBothAverage {
 		treeRadius = min(64, maxHamming*2)
 	}
+
+	primary := make([]uint64, len(candidates))
+	var secondary []uint64
+	if opts.Mode != MatchPHashOnly && opts.Mode != MatchDHashOnly {
+		secondary = make([]uint64, len(candidates))
+	}
+	for i, item := range candidates {
+		primary[i] = primaryHash(item, opts.Mode)
+		if secondary != nil {
+			secondary[i] = *item.DHash64
+		}
+	}
+	edges := findPerceptualEdges(primary, secondary, treeRadius, maxHamming, opts.Mode)
+	neighborOffsets, neighbors := compactNeighbors(len(candidates), edges)
 
 	// Visit the strongest deterministic keeper candidates first. Assigning each
 	// candidate once makes groups disjoint and avoids transitive chain inflation.
@@ -199,17 +210,14 @@ func FindPerceptualDuplicates(
 	})
 	assigned := make([]bool, len(candidates))
 	out := make([]db.DuplicateGroupInput, 0)
-	var nearby []int
 	for _, keeperIdx := range ordered {
 		if assigned[keeperIdx] {
 			continue
 		}
 		keeper := candidates[keeperIdx]
 		membersIdx := []int{keeperIdx}
-		nearby = nearby[:0]
-		tree.search(primaryHash(keeper, opts.Mode), treeRadius, &nearby)
-		for _, idx := range nearby {
-			if idx == keeperIdx || assigned[idx] || !perceptualMatch(keeper, candidates[idx], opts.Mode, maxHamming) {
+		for _, idx := range neighbors[neighborOffsets[keeperIdx]:neighborOffsets[keeperIdx+1]] {
+			if assigned[idx] {
 				continue
 			}
 			assigned[idx] = true
@@ -248,6 +256,105 @@ func FindPerceptualDuplicates(
 		})
 	}
 	return out
+}
+
+type perceptualEdge struct{ a, b int }
+
+// findPerceptualEdges scans the upper triangle with striped rows, storing only
+// matching pairs. Hashes are packed contiguously and the hot loop uses scalar
+// bit counts without dereferencing MediaItem pointers.
+func findPerceptualEdges(primary, secondary []uint64, primaryRadius, maxHamming int, mode PerceptualMatchMode) []perceptualEdge {
+	n := len(primary)
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > n {
+		workers = n
+	}
+	localEdges := make([][]perceptualEdge, workers)
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			var found []perceptualEdge
+			for i := worker; i < n; i += workers {
+				pi := primary[i]
+				switch mode {
+				case MatchPHashOnly, MatchDHashOnly:
+					for j := i + 1; j < n; j++ {
+						if bits.OnesCount64(pi^primary[j]) <= maxHamming {
+							found = append(found, perceptualEdge{a: i, b: j})
+						}
+					}
+				case MatchBothAll:
+					si := secondary[i]
+					for j := i + 1; j < n; j++ {
+						primaryDistance := bits.OnesCount64(pi ^ primary[j])
+						if primaryDistance > primaryRadius {
+							continue
+						}
+						if bits.OnesCount64(si^secondary[j]) <= maxHamming {
+							found = append(found, perceptualEdge{a: i, b: j})
+						}
+					}
+				default: // MatchBothAverage
+					si := secondary[i]
+					for j := i + 1; j < n; j++ {
+						primaryDistance := bits.OnesCount64(pi ^ primary[j])
+						if primaryDistance > primaryRadius {
+							continue
+						}
+						secondaryDistance := bits.OnesCount64(si ^ secondary[j])
+						if primaryDistance+secondaryDistance <= maxHamming*2 {
+							found = append(found, perceptualEdge{a: i, b: j})
+						}
+					}
+				}
+			}
+			localEdges[worker] = found
+		}(worker)
+	}
+	wg.Wait()
+	edgeCount := 0
+	for _, found := range localEdges {
+		edgeCount += len(found)
+	}
+	edges := make([]perceptualEdge, 0, edgeCount)
+	for _, found := range localEdges {
+		edges = append(edges, found...)
+	}
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].a != edges[j].a {
+			return edges[i].a < edges[j].a
+		}
+		return edges[i].b < edges[j].b
+	})
+	return edges
+}
+
+// compactNeighbors builds CSR-style adjacency arrays. Sorted edges ensure each
+// candidate's neighbor list is stable regardless of worker scheduling.
+func compactNeighbors(n int, edges []perceptualEdge) ([]int, []int) {
+	degrees := make([]int, n)
+	for _, edge := range edges {
+		degrees[edge.a]++
+		degrees[edge.b]++
+	}
+	offsets := make([]int, n+1)
+	for i, degree := range degrees {
+		offsets[i+1] = offsets[i] + degree
+	}
+	neighbors := make([]int, offsets[n])
+	cursors := append([]int(nil), offsets[:n]...)
+	for _, edge := range edges {
+		neighbors[cursors[edge.a]] = edge.b
+		cursors[edge.a]++
+		neighbors[cursors[edge.b]] = edge.a
+		cursors[edge.b]++
+	}
+	return offsets, neighbors
 }
 
 func filterPerceptualCandidates(
@@ -319,22 +426,6 @@ func primaryHash(it db.MediaItem, mode PerceptualMatchMode) uint64 {
 	return 0
 }
 
-func perceptualMatch(a, b db.MediaItem, mode PerceptualMatchMode, maxHamming int) bool {
-	switch mode {
-	case MatchPHashOnly:
-		return HammingDistance64(*a.PHash64, *b.PHash64) <= maxHamming
-	case MatchDHashOnly:
-		return HammingDistance64(*a.DHash64, *b.DHash64) <= maxHamming
-	case MatchBothAll:
-		return HammingDistance64(*a.PHash64, *b.PHash64) <= maxHamming &&
-			HammingDistance64(*a.DHash64, *b.DHash64) <= maxHamming
-	default: // MatchBothAverage
-		dp := HammingDistance64(*a.PHash64, *b.PHash64)
-		dd := HammingDistance64(*a.DHash64, *b.DHash64)
-		return dp+dd <= maxHamming*2
-	}
-}
-
 func perceptualDistance(a, b db.MediaItem, mode PerceptualMatchMode) int {
 	switch mode {
 	case MatchPHashOnly:
@@ -352,66 +443,5 @@ func perceptualDistance(a, b db.MediaItem, mode PerceptualMatchMode) int {
 		dp := HammingDistance64(*a.PHash64, *b.PHash64)
 		dd := HammingDistance64(*a.DHash64, *b.DHash64)
 		return (dp + dd) / 2
-	}
-}
-
-// bkTree indexes 64-bit hashes in metric space using Hamming distance.
-type bkTree struct {
-	root *bkNode
-}
-
-type bkNode struct {
-	hash     uint64
-	indices  []int
-	children map[int]*bkNode
-}
-
-func (t *bkTree) insert(hash uint64, idx int) {
-	if t.root == nil {
-		t.root = &bkNode{hash: hash, indices: []int{idx}}
-		return
-	}
-	cur := t.root
-	for {
-		d := HammingDistance64(hash, cur.hash)
-		if d == 0 {
-			cur.indices = append(cur.indices, idx)
-			return
-		}
-		if cur.children == nil {
-			cur.children = make(map[int]*bkNode)
-		}
-		next, ok := cur.children[d]
-		if !ok {
-			cur.children[d] = &bkNode{hash: hash, indices: []int{idx}}
-			return
-		}
-		cur = next
-	}
-}
-
-func (t *bkTree) search(hash uint64, maxDist int, out *[]int) {
-	if t.root == nil {
-		return
-	}
-	stack := []*bkNode{t.root}
-	for len(stack) > 0 {
-		n := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-
-		d := HammingDistance64(hash, n.hash)
-		if d <= maxDist {
-			*out = append(*out, n.indices...)
-		}
-		lo := d - maxDist
-		if lo < 0 {
-			lo = 0
-		}
-		hi := d + maxDist
-		for edgeDist, child := range n.children {
-			if edgeDist >= lo && edgeDist <= hi {
-				stack = append(stack, child)
-			}
-		}
 	}
 }

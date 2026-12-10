@@ -303,7 +303,7 @@ func workspaceToDTO(w db.Workspace) WorkspaceDTO {
 		MinConfidence:       w.MinConfidence,
 		MinMargin:           w.MinMargin,
 		PerceptualThreshold: w.PerceptualThreshold,
-		SimilarityPercent:   scanner.MaxHammingToSimilarityPercent(w.PerceptualThreshold),
+		SimilarityPercent:   scanner.NormalizeSimilarityPercent(scanner.MaxHammingToSimilarityPercent(w.PerceptualThreshold)),
 		AIModel:             w.AIModel,
 		LastScannedAt:       lastScanned,
 		CreatedAt:           w.CreatedAt.Format(time.RFC3339),

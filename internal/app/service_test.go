@@ -377,7 +377,11 @@ func TestEndToEndServiceFlow(t *testing.T) {
 		t.Fatalf("clear stale singleton duplicate group: %v", err)
 	}
 	if percAfterQ, err := svc.RecomputePerceptualDuplicates(ws.ID, 60); err != nil || len(percAfterQ) != 0 {
-		t.Fatalf("expected 0 perceptual groups after quarantine even at 60%%, got %+v err=%v", percAfterQ, err)
+		t.Fatalf("expected 0 perceptual groups after quarantine when clamping 60%% to the 80%% floor, got %+v err=%v", percAfterQ, err)
+	}
+	clampedWS, err := repo.New(store).GetWorkspace(context.Background(), ws.ID)
+	if err != nil || clampedWS.PerceptualThreshold != 13 {
+		t.Fatalf("expected legacy similarity to persist as the 80%% floor (13 Hamming bits), got threshold=%d err=%v", clampedWS.PerceptualThreshold, err)
 	}
 	dupView, err := svc.GetWorkspaceView(ws.ID)
 	if err != nil {

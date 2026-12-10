@@ -11,7 +11,7 @@ interface Props {
   similarityPercent: number;
   onRefresh: () => void | Promise<void>;
   onRefreshGroups: () => Promise<void>;
-  onSimilarityChange: (pct: number, keepRule: "best_visual_quality" | "highest_pixel_resolution") => void;
+  onSimilarityChange: (pct: number, keepRule: "best_visual_quality" | "highest_pixel_resolution") => Promise<void>;
 }
 
 const PRESETS = [
@@ -19,6 +19,7 @@ const PRESETS = [
   { label: "Strict (90%)", pct: 90 },
   { label: "Balanced (85%)", pct: 85 },
 ];
+const MIN_SIMILARITY_PERCENT = 80;
 
 export function DuplicatesTab({
   groups,
@@ -28,8 +29,10 @@ export function DuplicatesTab({
   onRefreshGroups,
   onSimilarityChange,
 }: Props) {
+  const normalizedSimilarityPercent = Math.max(MIN_SIMILARITY_PERCENT, Math.min(100, similarityPercent));
   const [filterType, setFilterType] = useState<"all" | "exact" | "perceptual">("all");
   const [busy, setBusy] = useState(false);
+  const [recomputing, setRecomputing] = useState(false);
   const [keepRule, setKeepRule] = useState<"best_visual_quality" | "highest_pixel_resolution">("best_visual_quality");
   const [banner, setBanner] = useState("");
   const [queue, setQueue] = useState<"needs_review" | "skipped" | "quarantined">("needs_review");
@@ -37,11 +40,14 @@ export function DuplicatesTab({
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [expandedMembers, setExpandedMembers] = useState<Record<string, number>>({});
+  const [draftSimilarity, setDraftSimilarity] = useState(normalizedSimilarityPercent);
   const pageSize = 25;
   const memberPageSize = 24;
   const decisionQueues = useRef(new Map<string, Promise<void>>());
   const triageInFlight = useRef(false);
-  const similarityDebounceRef = useRef<number | null>(null);
+  const similarityStartRef = useRef(normalizedSimilarityPercent);
+  const draftSimilarityRef = useRef(normalizedSimilarityPercent);
+  const similarityKeyAdjustingRef = useRef(false);
   const [keepOverrideGroups, setKeepOverrideGroups] = useState<Set<string>>(() => new Set());
   const [decisionOverrides, setDecisionOverrides] = useState<Record<string, DuplicateGroupDTO["members"][number]["decision"]>>({});
 
@@ -70,9 +76,11 @@ export function DuplicatesTab({
   }, [groups]);
 
   useEffect(() => { setExpandedMembers({}); }, [workspaceID]);
-  useEffect(() => () => {
-    if (similarityDebounceRef.current !== null) window.clearTimeout(similarityDebounceRef.current);
-  }, []);
+  useEffect(() => {
+    setDraftSimilarity(normalizedSimilarityPercent);
+    draftSimilarityRef.current = normalizedSimilarityPercent;
+    similarityStartRef.current = normalizedSimilarityPercent;
+  }, [workspaceID, normalizedSimilarityPercent]);
 
   const statusCounts = useMemo(() => {
     const count = (matches: (decision: string) => boolean) => new Set(
@@ -125,20 +133,30 @@ export function DuplicatesTab({
     return members;
   };
 
-  const scheduleSimilarityChange = (pct: number) => {
-    if (similarityDebounceRef.current !== null) window.clearTimeout(similarityDebounceRef.current);
-    similarityDebounceRef.current = window.setTimeout(() => {
-      similarityDebounceRef.current = null;
-      onSimilarityChange(pct, keepRule);
-    }, 250);
+  const commitSimilarity = async (pct = draftSimilarityRef.current) => {
+    pct = Math.max(MIN_SIMILARITY_PERCENT, Math.min(100, pct));
+    if (busy || pct === similarityStartRef.current) return;
+    similarityStartRef.current = pct;
+    draftSimilarityRef.current = pct;
+    setDraftSimilarity(pct);
+    setBusy(true);
+    setRecomputing(true);
+    setBanner("");
+    try {
+      await onSimilarityChange(pct, keepRule);
+    } catch (error) {
+      setBanner(`Could not recalculate perceptual duplicates: ${String(error)}`);
+    } finally {
+      setRecomputing(false);
+      setBusy(false);
+    }
   };
 
   const applySimilarityPreset = (pct: number) => {
-    if (similarityDebounceRef.current !== null) {
-      window.clearTimeout(similarityDebounceRef.current);
-      similarityDebounceRef.current = null;
-    }
-    onSimilarityChange(pct, keepRule);
+    if (busy) return;
+    draftSimilarityRef.current = pct;
+    setDraftSimilarity(pct);
+    void commitSimilarity(pct);
   };
 
   const previewItems = useMemo<PreviewMediaItem[]>(() => {
@@ -306,20 +324,42 @@ export function DuplicatesTab({
             <span className="text-xs text-slate-400">Perceptual Similarity:</span>
             <input
               type="range"
-              min={60}
+              min={MIN_SIMILARITY_PERCENT}
               max={100}
-              value={similarityPercent}
-              onChange={(e) => scheduleSimilarityChange(Number(e.target.value))}
-              className="w-28 accent-indigo-500"
+              value={draftSimilarity}
+              disabled={busy || recomputing}
+              onPointerDown={() => { similarityStartRef.current = draftSimilarityRef.current; }}
+              onPointerUp={() => void commitSimilarity()}
+              onPointerCancel={() => void commitSimilarity()}
+              onKeyDown={(e) => {
+                if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) && !similarityKeyAdjustingRef.current) {
+                  similarityStartRef.current = draftSimilarityRef.current;
+                  similarityKeyAdjustingRef.current = true;
+                }
+              }}
+              onKeyUp={(e) => {
+                if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) && similarityKeyAdjustingRef.current) {
+                  similarityKeyAdjustingRef.current = false;
+                  void commitSimilarity();
+                }
+              }}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                draftSimilarityRef.current = value;
+                setDraftSimilarity(value);
+              }}
+              className="w-28 accent-indigo-500 disabled:opacity-50"
             />
-            <span className="w-10 text-right font-mono text-xs text-indigo-300">{similarityPercent}%</span>
+            <span className="w-10 text-right font-mono text-xs text-indigo-300">{draftSimilarity}%</span>
+            {recomputing && <span className="whitespace-nowrap text-xs text-indigo-300">Recalculating…</span>}
             <div className="flex shrink-0 gap-1">
               {PRESETS.map((p) => (
                 <button
                   key={p.pct}
+                  disabled={busy || recomputing}
                   onClick={() => applySimilarityPreset(p.pct)}
-                  className={`rounded px-2 py-0.5 text-[11px] ${
-                    similarityPercent === p.pct ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  className={`rounded px-2 py-0.5 text-[11px] disabled:opacity-40 ${
+                    normalizedSimilarityPercent === p.pct ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                   }`}
                 >
                   {p.label.split(" ")[0]}

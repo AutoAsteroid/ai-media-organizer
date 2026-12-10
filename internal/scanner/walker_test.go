@@ -17,8 +17,12 @@ func TestSimilarityScaleConversions(t *testing.T) {
 	if got := scanner.SimilarityPercentToMaxHamming(90); got != 6 {
 		t.Fatalf("90%% should map to 6 Hamming bits, got %d", got)
 	}
-	if got := scanner.SimilarityPercentToMaxHamming(0); got != 64 {
-		t.Fatalf("0%% should map to 64 Hamming bits, got %d", got)
+	if got := scanner.SimilarityPercentToMaxHamming(60); got != 13 {
+		t.Fatalf("60%% should clamp to the 80%% floor (13 bits), got %d", got)
+	}
+	legacyPct := 60
+	if got := (scanner.PerceptualConfig{SimilarityPercent: &legacyPct}).EffectiveMaxHamming(); got != 13 {
+		t.Fatalf("legacy config percentage should clamp to the 80%% floor (13 bits), got %d", got)
 	}
 	if got := scanner.MaxHammingToSimilarityPercent(6); got != 91 {
 		t.Fatalf("6 bits should map to ~91%%, got %d", got)
@@ -28,6 +32,9 @@ func TestSimilarityScaleConversions(t *testing.T) {
 	cfg := scanner.PerceptualConfig{SimilarityPercent: &pct, MaxHamming: 2}
 	if got := cfg.EffectiveMaxHamming(); got != 10 {
 		t.Fatalf("expected SimilarityPercent override to yield 10, got %d", got)
+	}
+	if got := (scanner.PerceptualConfig{MaxHamming: 26}).EffectiveMaxHamming(); got != 13 {
+		t.Fatalf("legacy Hamming threshold should clamp to the 80%% floor (13 bits), got %d", got)
 	}
 }
 

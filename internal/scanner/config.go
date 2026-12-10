@@ -56,24 +56,34 @@ type SimilarityPreset struct {
 	MaxHamming        int    `json:"max_hamming"`
 }
 
+const MinimumPerceptualSimilarityPercent = 80
+
+func NormalizeSimilarityPercent(percent int) int {
+	if percent < MinimumPerceptualSimilarityPercent {
+		return MinimumPerceptualSimilarityPercent
+	}
+	if percent > 100 {
+		return 100
+	}
+	return percent
+}
+
 // SimilarityPresets returns built-in user-friendly sensitivity presets for the UI.
 func SimilarityPresets() []SimilarityPreset {
 	return []SimilarityPreset{
 		{Name: "exact_visual", Label: "Exact Visual (100%)", SimilarityPercent: 100, MaxHamming: 0},
 		{Name: "strict", Label: "Strict (90%)", SimilarityPercent: 90, MaxHamming: SimilarityPercentToMaxHamming(90)},
 		{Name: "balanced", Label: "Balanced (85%)", SimilarityPercent: 85, MaxHamming: SimilarityPercentToMaxHamming(85)},
-		{Name: "loose", Label: "Loose (75%)", SimilarityPercent: 75, MaxHamming: SimilarityPercentToMaxHamming(75)},
+		{Name: "loose", Label: "Loose (80%)", SimilarityPercent: 80, MaxHamming: SimilarityPercentToMaxHamming(80)},
 	}
 }
 
-// SimilarityPercentToMaxHamming converts a 0–100% user-friendly similarity scale
-// into a 64-bit Hamming distance threshold (100% -> 0 bits, 90% -> 6 bits, 0% -> 64 bits).
+// SimilarityPercentToMaxHamming converts a similarity percentage into a 64-bit
+// Hamming distance threshold. Values below 80% are clamped to 80% (13 bits).
 func SimilarityPercentToMaxHamming(percent int) int {
+	percent = NormalizeSimilarityPercent(percent)
 	if percent >= 100 {
 		return 0
-	}
-	if percent <= 0 {
-		return 64
 	}
 	return int(math.Round(float64(100-percent) / 100.0 * 64.0))
 }
@@ -107,7 +117,10 @@ func (p PerceptualConfig) EffectiveMaxHamming() int {
 		return 0
 	}
 	if p.MaxHamming > 64 {
-		return 64
+		p.MaxHamming = 64
+	}
+	if p.MaxHamming > SimilarityPercentToMaxHamming(MinimumPerceptualSimilarityPercent) {
+		return SimilarityPercentToMaxHamming(MinimumPerceptualSimilarityPercent)
 	}
 	return p.MaxHamming
 }

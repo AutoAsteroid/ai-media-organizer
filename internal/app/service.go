@@ -639,6 +639,7 @@ func (s *Service) GetDuplicateGroups(workspaceID, groupType string) ([]Duplicate
 // RecomputePerceptualDuplicates re-clusters already-scanned images/GIFs in SQLite
 // at the user's selected 0-100% similarity slider setting.
 func (s *Service) RecomputePerceptualDuplicates(workspaceID string, similarityPercent int) ([]DuplicateGroupDTO, error) {
+	similarityPercent = scanner.NormalizeSimilarityPercent(similarityPercent)
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {
 		return nil, err

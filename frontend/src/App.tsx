@@ -390,7 +390,7 @@ export default function App() {
     }
   };
 
-  const handleSimilarityChange = (pct: number, keepRule: "best_visual_quality" | "highest_pixel_resolution") => {
+  const handleSimilarityChange = async (pct: number, keepRule: "best_visual_quality" | "highest_pixel_resolution"): Promise<void> => {
     if (!activeWS) return;
     const workspaceID = activeWS.id;
     setActiveWS((current) => current?.id === workspaceID ? { ...current, similarity_percent: pct } : current);
@@ -401,9 +401,12 @@ export default function App() {
       if (activeWSIDRef.current === workspaceID) setDupGroups(groups || []);
     });
     similarityRecomputeQueueRef.current = operation.then(() => undefined, () => undefined);
-    void operation.catch((error) => {
+    try {
+      await operation;
+    } catch (error) {
       if (activeWSIDRef.current === workspaceID) setStatusMsg(`Duplicate refresh failed: ${String(error)}`);
-    });
+      throw error;
+    }
   };
 
   const handleOpenWorkspace = (ws: WorkspaceDTO) => {
@@ -775,7 +778,7 @@ export default function App() {
             similarityPercent={activeWS.similarity_percent || 90}
             onRefresh={() => refreshWorkspaceData(activeWS.id)}
             onRefreshGroups={() => refreshDuplicateGroups(activeWS.id)}
-            onSimilarityChange={(pct, keepRule) => handleSimilarityChange(pct, keepRule)}
+            onSimilarityChange={handleSimilarityChange}
           />
         ) : activeTab === "renamer" ? (
           <SmartRenamerTab
