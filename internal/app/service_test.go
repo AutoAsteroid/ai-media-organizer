@@ -24,7 +24,8 @@ import (
 )
 
 type stubAI struct {
-	cached bool
+	cached      bool
+	ensureCalls int
 }
 
 func (s *stubAI) Health(ctx context.Context) (ai.SidecarStatus, error) {
@@ -66,6 +67,7 @@ func (s *stubAI) DownloadStatus(ctx context.Context) (ai.ModelDownloadProgress, 
 }
 
 func (s *stubAI) EnsureModel(ctx context.Context, modelID string, allowDownload bool, progressFn func(ai.ModelDownloadProgress)) error {
+	s.ensureCalls++
 	if !s.cached && !allowDownload {
 		return ai.ErrConsentRequired
 	}
@@ -74,6 +76,67 @@ func (s *stubAI) EnsureModel(ctx context.Context, modelID string, allowDownload 
 		progressFn(ai.ModelDownloadProgress{Phase: "ready", ModelID: modelID, Percent: 100})
 	}
 	return nil
+}
+
+type failingHealthEmbedder struct{}
+
+func (failingHealthEmbedder) Health(context.Context) (ai.SidecarStatus, error) {
+	return ai.SidecarStatus{}, errors.New("connectex: No connection could be made")
+}
+func (failingHealthEmbedder) EmbedImages(context.Context, []string) (ai.EmbeddingBatchResult, error) {
+	return ai.EmbeddingBatchResult{}, nil
+}
+func (failingHealthEmbedder) EmbedTexts(context.Context, []string) ([][]float32, error) {
+	return nil, nil
+}
+
+func TestMissingSidecarDependenciesPromptSetupWithoutModelRequest(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	root := t.TempDir()
+	manager := &stubAI{cached: true}
+	var emittedErrors []string
+	svc := app.NewService(app.ServiceConfig{
+		Store: store,
+		SidecarCfg: ai.SidecarConfig{
+			SidecarDir: filepath.Join(root, "sidecar"),
+			PythonPath: filepath.Join(root, "missing-python"),
+		},
+		Embedder:     failingHealthEmbedder{},
+		ModelManager: manager,
+		Emitter: func(event string, data any) {
+			if event == "model:download" {
+				if p, ok := data.(ai.ModelDownloadProgress); ok && p.Phase == "error" {
+					emittedErrors = append(emittedErrors, p.Message)
+				}
+			}
+		},
+	})
+	defer svc.Shutdown(context.Background())
+
+	// Opening the modal reads health, then clicking a cached model while runtime
+	// dependencies are missing must prompt for setup without calling its model API.
+	health := svc.GetSystemHealth()
+	if health.SidecarAvailable {
+		t.Fatal("expected unavailable sidecar with missing Python runtime")
+	}
+	err = svc.EnsureModel("ViT-B-32", false)
+	if !errors.Is(err, ai.ErrConsentRequired) {
+		t.Fatalf("expected setup consent prompt, got %v", err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "connectex") || strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+		t.Fatalf("setup prompt exposed a connection-refused error: %v", err)
+	}
+	if manager.ensureCalls != 0 {
+		t.Fatalf("model HTTP manager was called before dependencies were ready: %d", manager.ensureCalls)
+	}
+	if len(emittedErrors) != 0 {
+		t.Fatalf("unexpected model download error event: %v", emittedErrors)
+	}
 }
 
 func (s *stubAI) Cluster(ctx context.Context, req ai.ClusterRequest) (ai.ClusterResponse, error) {

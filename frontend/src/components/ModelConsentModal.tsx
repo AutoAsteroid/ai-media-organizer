@@ -82,7 +82,7 @@ export function ModelConsentModal({
 
   const handleLoadOrDownload = async (allowDownload: boolean) => {
     if (!selected || downloading) return;
-    if (selected.loaded && !allowDownload) {
+    if (selected.loaded && health.sidecar_available && !allowDownload) {
       onModelLoaded?.(selected.id);
       onClose();
       return;
@@ -91,18 +91,37 @@ export function ModelConsentModal({
     setError("");
     setDownloading(true);
     setProgress({
-      phase: allowDownload ? "downloading" : "checking",
+      phase: !health.sidecar_available ? "bootstrapping" : allowDownload ? "downloading" : "checking",
       model_id: selected.id,
       downloaded_bytes: 0,
-      total_bytes: selected.approx_size_mb * 1024 * 1024,
+      total_bytes: health.sidecar_available ? selected.approx_size_mb * 1024 * 1024 : 0,
       percent: 2,
-      message: allowDownload
-        ? `Preparing download for ${selected.display_name} (~${selected.approx_size_mb} MB)...`
-        : `Loading ${selected.display_name} from local cache...`,
+      message: !health.sidecar_available
+        ? "Preparing the local AI runtime..."
+        : allowDownload
+          ? `Preparing download for ${selected.display_name} (~${selected.approx_size_mb} MB)...`
+          : `Loading ${selected.display_name} from local cache...`,
     });
 
     try {
-      await backend().EnsureModel(selected.id, allowDownload);
+      if (!health.sidecar_available) {
+        // Do not call model HTTP endpoints until uv has installed dependencies
+        // and the sidecar has started. Cached cards load weights from disk after setup.
+        await backend().BootstrapSidecar(true);
+        setProgress({
+          phase: selected.cached ? "loading" : "downloading",
+          model_id: selected.id,
+          downloaded_bytes: 0,
+          total_bytes: selected.cached ? 0 : selected.approx_size_mb * 1024 * 1024,
+          percent: selected.cached ? 92 : 10,
+          message: selected.cached
+            ? `Loading cached ${selected.display_name}...`
+            : `Downloading ${selected.display_name} (~${selected.approx_size_mb} MB)...`,
+        });
+        await backend().EnsureModel(selected.id, !selected.cached);
+      } else {
+        await backend().EnsureModel(selected.id, allowDownload);
+      }
       setDownloading(false);
       onModelLoaded?.(selected.id);
       await onModelReady();
@@ -364,7 +383,9 @@ export function ModelConsentModal({
               {downloading
                 ? "Setting up AI..."
                 : !health.sidecar_available
-                  ? `I Consent — Auto-Setup AI & Download (~${selected.approx_size_mb} MB)`
+                  ? selected.cached
+                    ? "I Consent — Auto-Setup AI & Load Cached Model"
+                    : `I Consent — Auto-Setup AI & Download (~${selected.approx_size_mb} MB)`
                   : `I Consent — Download & Load (~${selected.approx_size_mb} MB)`}
             </button>
           ) : selected?.loaded && !downloading ? (

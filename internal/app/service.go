@@ -309,7 +309,36 @@ func (s *Service) EnsureModel(modelID string, allowDownload bool) error {
 
 	s.mu.Lock()
 	mgr := s.modelManager
+	emb := s.embedder
 	s.mu.Unlock()
+	if mgr != nil {
+		// Never send model requests through a stale client. A sidecar can exit
+		// after startup (or lose its runtime during repair); verify it is alive
+		// before calling /models/load or /models/download.
+		if emb == nil {
+			if s.sidecarMgr != nil {
+				_ = s.sidecarMgr.Stop(ctx)
+			}
+			s.mu.Lock()
+			s.modelManager = nil
+			s.clusterLabeler = nil
+			s.mu.Unlock()
+			mgr = nil
+		} else if _, healthErr := emb.Health(ctx); healthErr != nil {
+			if s.sidecarMgr != nil {
+				_ = s.sidecarMgr.Stop(ctx)
+			}
+			s.mu.Lock()
+			if s.embedder == emb {
+				s.embedder = nil
+				s.modelManager = nil
+				s.clusterLabeler = nil
+				s.sidecarErr = ""
+			}
+			s.mu.Unlock()
+			mgr = nil
+		}
+	}
 	if mgr == nil {
 		if _, err := s.EnsureSidecarStarted(); err != nil {
 			if errors.Is(err, ai.ErrSidecarDepsMissing) && allowDownload {
