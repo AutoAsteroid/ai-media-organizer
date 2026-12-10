@@ -5,7 +5,10 @@ import (
 	"embed"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -19,7 +22,7 @@ import (
 )
 
 // AppVersion is set by release builds with -ldflags.
-var AppVersion = "v1.0.0"
+var AppVersion = ""
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -59,7 +62,7 @@ func main() {
 			})
 		},
 	})
-	svc.SetAppVersion(AppVersion)
+	svc.SetAppVersion(resolveAppVersion())
 
 	err = wails.Run(&options.App{
 		Title:     "Local AI Media Organizer",
@@ -89,4 +92,19 @@ func main() {
 
 func resolveSidecarDir() string {
 	return ai.ManagedSidecarDir()
+}
+
+func resolveAppVersion() string {
+	if version := strings.TrimSpace(AppVersion); version != "" {
+		return version
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "git", "describe", "--tags", "--abbrev=0").Output()
+	if err == nil {
+		if version := strings.TrimSpace(string(output)); version != "" {
+			return version
+		}
+	}
+	return "v0.0.0"
 }

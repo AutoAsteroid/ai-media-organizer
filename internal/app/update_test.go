@@ -71,7 +71,7 @@ func TestCheckForUpdateCachesNonForcedResult(t *testing.T) {
 	}
 }
 
-func TestNewServiceUsesCurrentDefaultVersion(t *testing.T) {
+func TestNewServiceHasNoHardcodedVersion(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -85,14 +85,14 @@ func TestNewServiceUsesCurrentDefaultVersion(t *testing.T) {
 	}
 	defer store.Close()
 	svc := NewService(ServiceConfig{Store: store})
-	if svc.appVersion != "v1.0.0" {
-		t.Fatalf("default app version = %q, want v1.0.0", svc.appVersion)
+	if svc.appVersion != "" {
+		t.Fatalf("default app version = %q, want empty", svc.appVersion)
 	}
 	got, err := svc.checkForUpdate(false, server.URL, server.Client())
 	if err != nil {
 		t.Fatalf("CheckForUpdate: %v", err)
 	}
-	if got.AppVersion != "v1.0.0" || got.UpdateAvailable {
+	if got.AppVersion != "" || got.UpdateAvailable {
 		t.Fatalf("unexpected result: %+v", got)
 	}
 	if requests.Load() != 1 {
