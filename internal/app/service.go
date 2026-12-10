@@ -91,7 +91,7 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 	s := &Service{
 		store:          cfg.Store,
-		appVersion:     "dev",
+		appVersion:     "v1.0.0",
 		repo:           repo.New(cfg.Store),
 		thumbBaseDir:   thumbDir,
 		sidecarCfg:     scCfg,

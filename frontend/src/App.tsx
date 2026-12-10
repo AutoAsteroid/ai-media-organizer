@@ -43,9 +43,15 @@ import { DryRunAndHistoryModal } from "./components/DryRunAndHistoryModal";
 
 export default function App() {
   const [health, setHealth] = useState<SystemHealth | null>(null);
-  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult>({
+    appVersion: "v1.0.0",
+    updateAvailable: false,
+    latestVersion: "",
+    releaseUrl: "",
+  });
   const [updateBusy, setUpdateBusy] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState("");
+  const [updateStatus, setUpdateStatus] = useState<"" | "up-to-date" | "failed">("");
+  const [updateError, setUpdateError] = useState("");
   const updateStatusTimeoutRef = useRef<number | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceDTO[]>([]);
   const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
@@ -80,29 +86,45 @@ export default function App() {
 
   useEffect(() => {
     if (!hasWailsBridge()) return;
-    void backend().CheckForUpdate(false).then(setUpdateCheck).catch(() => {
-      setUpdateCheck({ appVersion: "dev", updateAvailable: false, latestVersion: "", releaseUrl: "" });
+    void backend().CheckForUpdate(false).then(setUpdateCheck).catch((error) => {
+      console.error("Startup update check failed:", error);
+      setUpdateError(error instanceof Error ? error.message : String(error));
+      setUpdateStatus("failed");
+      updateStatusTimeoutRef.current = window.setTimeout(() => {
+        setUpdateStatus("");
+        updateStatusTimeoutRef.current = null;
+      }, 4000);
     });
   }, []);
 
   const handleCheckForUpdates = useCallback(async () => {
+    if (updateStatusTimeoutRef.current !== null) {
+      window.clearTimeout(updateStatusTimeoutRef.current);
+      updateStatusTimeoutRef.current = null;
+    }
     setUpdateBusy(true);
     setUpdateStatus("");
+    setUpdateError("");
+    let transientStatus: "" | "up-to-date" | "failed" = "";
+    let errorMessage = "";
     try {
       const result = await backend().CheckForUpdate(true);
       setUpdateCheck(result);
-      setUpdateStatus(result.updateAvailable ? "Update available" : "Up to date");
-    } catch {
-      setUpdateStatus("Offline / check failed");
+      transientStatus = result.updateAvailable ? "" : "up-to-date";
+    } catch (error) {
+      console.error("Update check failed:", error);
+      errorMessage = error instanceof Error ? error.message : String(error);
+      transientStatus = "failed";
     } finally {
       setUpdateBusy(false);
-      if (updateStatusTimeoutRef.current !== null) {
-        window.clearTimeout(updateStatusTimeoutRef.current);
-      }
+    }
+    setUpdateError(errorMessage);
+    setUpdateStatus(transientStatus);
+    if (transientStatus) {
       updateStatusTimeoutRef.current = window.setTimeout(() => {
         setUpdateStatus("");
         updateStatusTimeoutRef.current = null;
-      }, 3500);
+      }, transientStatus === "failed" ? 4000 : 3500);
     }
   }, []);
   const [lastSavedBatch, setLastSavedBatch] = useState<ApplyBatch | null>(null);
@@ -700,6 +722,7 @@ export default function App() {
             updateCheck={updateCheck}
             updateBusy={updateBusy}
             updateStatus={updateStatus}
+            updateError={updateError}
             onCheckForUpdates={handleCheckForUpdates}
             onOpenUpdate={(url) => window.runtime?.BrowserOpenURL(url)}
             workspaces={workspaces}

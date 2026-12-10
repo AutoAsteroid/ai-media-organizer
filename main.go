@@ -18,8 +18,8 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
-// AppVersion is set by release builds with -ldflags. Local builds use "dev".
-var AppVersion = "dev"
+// AppVersion is set by release builds with -ldflags.
+var AppVersion = "v1.0.0"
 
 //go:embed all:frontend/dist
 var assets embed.FS

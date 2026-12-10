@@ -41,12 +41,6 @@ func (s *Service) checkForUpdate(force bool, endpoint string, client *http.Clien
 
 	result := UpdateCheckResult{}
 	result.AppVersion = s.appVersion
-	if !force && (s.appVersion == "" || strings.EqualFold(s.appVersion, "dev")) {
-		s.updateChecked = true
-		s.updateResult = result
-		return result, nil
-	}
-
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err == nil {
 		req.Header.Set("User-Agent", "ai-media-organizer")

@@ -17,7 +17,8 @@ import type { UpdateCheckResult } from "../lib/bridge";
 interface Props {
   updateCheck: UpdateCheckResult | null;
   updateBusy: boolean;
-  updateStatus: string;
+  updateStatus: "" | "up-to-date" | "failed";
+  updateError: string;
   onCheckForUpdates: () => void;
   onOpenUpdate: (url: string) => void;
   workspaces: WorkspaceDTO[];
@@ -33,6 +34,7 @@ export function WorkspaceHome({
   updateCheck,
   updateBusy,
   updateStatus,
+  updateError,
   onCheckForUpdates,
   onOpenUpdate,
   workspaces,
@@ -51,23 +53,34 @@ export function WorkspaceHome({
 
   const updateControls = (
     <div className="flex items-center gap-2 text-[11px] text-slate-500">
-      {updateCheck?.updateAvailable && updateCheck.releaseUrl && (
+      <span className="font-mono">{updateCheck?.appVersion ?? ""}</span>
+      {updateCheck?.updateAvailable && updateCheck.releaseUrl ? (
         <button
           onClick={() => onOpenUpdate(updateCheck.releaseUrl)}
           className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 font-medium text-indigo-300 hover:bg-indigo-500/20"
         >
           Update {updateCheck.latestVersion}
         </button>
+      ) : updateBusy ? (
+        <button disabled className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300 opacity-70">
+          Checking…
+        </button>
+      ) : updateStatus === "up-to-date" ? (
+        <span aria-live="polite" className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300">
+          Up to Date
+        </span>
+      ) : updateStatus === "failed" ? (
+        <span title={updateError} aria-live="polite" className="rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-1 font-medium text-rose-300">
+          Check Failed
+        </span>
+      ) : (
+        <button
+          onClick={onCheckForUpdates}
+          className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300 hover:bg-emerald-500/25"
+        >
+          Check for Updates
+        </button>
       )}
-      {updateStatus && <span aria-live="polite">{updateStatus}</span>}
-      <span className="font-mono">{updateCheck?.appVersion || "dev"}</span>
-      <button
-        onClick={onCheckForUpdates}
-        disabled={updateBusy}
-        className="text-slate-500 hover:text-slate-300 disabled:opacity-50"
-      >
-        {updateBusy ? "Checking…" : "Check for Updates"}
-      </button>
     </div>
   );
 

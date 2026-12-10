@@ -3,8 +3,11 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+
+	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
 )
 
 func TestSemanticVersionAndCompareVersion(t *testing.T) {
@@ -68,14 +71,32 @@ func TestCheckForUpdateCachesNonForcedResult(t *testing.T) {
 	}
 }
 
-func TestCheckForUpdateDevBuildSkipsRequest(t *testing.T) {
-	svc := &Service{appVersion: "dev"}
-	got, err := svc.checkForUpdate(false, "http://127.0.0.1:1/unreachable", http.DefaultClient)
+func TestNewServiceUsesCurrentDefaultVersion(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"tag_name":"v1.0.0","html_url":"https://example.test/release"}`))
+	}))
+	defer server.Close()
+
+	store, err := db.Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	svc := NewService(ServiceConfig{Store: store})
+	if svc.appVersion != "v1.0.0" {
+		t.Fatalf("default app version = %q, want v1.0.0", svc.appVersion)
+	}
+	got, err := svc.checkForUpdate(false, server.URL, server.Client())
 	if err != nil {
 		t.Fatalf("CheckForUpdate: %v", err)
 	}
-	if got.AppVersion != "dev" || got.UpdateAvailable {
+	if got.AppVersion != "v1.0.0" || got.UpdateAvailable {
 		t.Fatalf("unexpected result: %+v", got)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("request count = %d, want 1", requests.Load())
 	}
 }
 

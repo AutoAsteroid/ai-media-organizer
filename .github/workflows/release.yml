@@ -51,7 +51,7 @@ jobs:
           npm run build
 
       - name: Build Wails binary
-        run: wails build -clean -platform ${{ matrix.platform }} -ldflags "-X main.AppVersion=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}"
+        run: wails build -clean -platform ${{ matrix.platform }} -ldflags "-X main.AppVersion=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}"
 
       - name: Package Windows release
         if: runner.os == 'Windows'
