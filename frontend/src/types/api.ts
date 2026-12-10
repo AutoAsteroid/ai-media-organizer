@@ -6,6 +6,15 @@ export interface FFmpegStatus {
   error?: string;
 }
 
+export interface FFmpegDownloadProgress {
+  phase: "downloading" | "extracting" | "verifying" | "ready" | "error";
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  message: string;
+  error?: string;
+}
+
 export interface ModelDownloadProgress {
   phase: "idle" | "checking" | "bootstrapping" | "downloading" | "loading" | "ready" | "cancelled" | "error";
   model_id: string;

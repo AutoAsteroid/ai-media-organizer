@@ -16,6 +16,7 @@ import {
   Search,
   Sparkles,
   CopyCheck,
+  Download,
   X,
 } from "lucide-react";
 import { backend, hasWailsBridge, subscribeEvent } from "./lib/bridge";
@@ -24,6 +25,7 @@ import type {
   ClassifyRequest,
   DuplicateGroupDTO,
   EmbedProgress,
+  FFmpegDownloadProgress,
   ScanProgress,
   SystemHealth,
   WorkspaceDTO,
@@ -68,6 +70,7 @@ export default function App() {
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
   const [scanningWSID, setScanningWSID] = useState("");
   const [embedProg, setEmbedProg] = useState<EmbedProgress | null>(null);
+  const [ffmpegDownload, setFFmpegDownload] = useState<FFmpegDownloadProgress | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [lastSavedBatch, setLastSavedBatch] = useState<ApplyBatch | null>(null);
@@ -194,16 +197,32 @@ export default function App() {
     const u3 = subscribeEvent("sidecar:status", () => {
       void refreshHealth();
     });
+    const u4 = subscribeEvent<FFmpegDownloadProgress>("ffmpeg:download", (p) => {
+      setFFmpegDownload(p);
+      if (p.phase === "ready") void refreshHealth();
+    });
     return () => {
       u1();
       u2();
       u3();
+      u4();
     };
   }, [refreshHealth]);
 
   const handleScan = async () => {
     if (!activeWS) return;
     await runScanForWorkspace(activeWS.id);
+  };
+
+  const handleDownloadFFmpeg = async () => {
+    setFFmpegDownload({ phase: "downloading", downloaded_bytes: 0, total_bytes: 0, percent: 0, message: "Starting FFmpeg download..." });
+    try {
+      const status = await backend().DownloadFFmpeg();
+      setHealth((prev) => prev ? { ...prev, ffmpeg: status } : prev);
+      setFFmpegDownload({ phase: "ready", downloaded_bytes: 0, total_bytes: 0, percent: 100, message: "FFmpeg is ready" });
+    } catch (e) {
+      setFFmpegDownload({ phase: "error", downloaded_bytes: 0, total_bytes: 0, percent: 0, message: "FFmpeg download failed", error: String(e) });
+    }
   };
 
   const handleModelLoadedInModal = useCallback(() => {
@@ -536,11 +555,30 @@ export default function App() {
 
       {/* Health / Progress Banners */}
       {health && !health.ffmpeg.available && (
-        <div className="flex items-center gap-2 border-b border-amber-800/50 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200">
+        <div className="flex flex-wrap items-center gap-3 border-b border-amber-800/50 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-          <span>
-            <strong>ffmpeg not found on PATH:</strong> Images, GIFs, and documents still work normally, while video thumbnails and 3-keyframe AI sorting will be skipped.
+          <span className="min-w-64 flex-1">
+            <strong>FFmpeg is missing:</strong> Images, GIFs, and documents still work normally, while video thumbnails and 3-keyframe AI sorting will be skipped.
           </span>
+          <button
+            onClick={() => void handleDownloadFFmpeg()}
+            disabled={ffmpegDownload?.phase === "downloading" || ffmpegDownload?.phase === "extracting" || ffmpegDownload?.phase === "verifying"}
+            className="flex shrink-0 items-center gap-1.5 rounded-md border border-amber-700 bg-amber-900/60 px-2.5 py-1.5 font-semibold text-amber-100 hover:bg-amber-800 disabled:cursor-wait disabled:opacity-60"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {ffmpegDownload?.phase === "downloading" ? "Downloading..." : ffmpegDownload?.phase === "extracting" || ffmpegDownload?.phase === "verifying" ? "Preparing..." : "Download FFmpeg"}
+          </button>
+          {(ffmpegDownload?.phase === "downloading" || ffmpegDownload?.phase === "extracting" || ffmpegDownload?.phase === "verifying") && (
+            <div className="flex basis-full items-center gap-2 pl-6 text-amber-100">
+              <span>{ffmpegDownload.phase === "downloading" && ffmpegDownload.total_bytes > 0 ? `${ffmpegDownload.percent.toFixed(0)}%` : ffmpegDownload.message}</span>
+              <div className="h-1.5 min-w-24 flex-1 overflow-hidden rounded-full bg-amber-950">
+                <div className="h-full bg-amber-400 transition-all" style={{ width: `${ffmpegDownload.total_bytes > 0 ? ffmpegDownload.percent : 8}%` }} />
+              </div>
+            </div>
+          )}
+          {ffmpegDownload?.phase === "error" && (
+            <span className="basis-full pl-6 text-red-300">{ffmpegDownload.error || ffmpegDownload.message}</span>
+          )}
         </div>
       )}
 

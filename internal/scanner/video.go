@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -31,22 +32,34 @@ type VideoMetadata struct {
 
 var ffmpegDurationRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)`)
 
-// CheckFFmpeg checks whether ffmpeg (and optionally ffprobe) is executable via
-// explicit override paths or the system PATH.
+// CheckFFmpeg checks the explicit override, app-local binary, and system PATH, in that order.
 func CheckFFmpeg(ffmpegOverride, ffprobeOverride string) FFmpegStatus {
 	ffmpegBin := strings.TrimSpace(ffmpegOverride)
+	var out []byte
+	var err error
 	if ffmpegBin == "" {
-		found, err := exec.LookPath("ffmpeg")
-		if err != nil {
-			return FFmpegStatus{
-				Available: false,
-				Error:     "ffmpeg not found on PATH; video thumbnails and AI keyframes will be skipped",
+		if local := LocalFFmpegPath(); isFileCandidate(local) {
+			out, err = exec.Command(local, "-version").CombinedOutput()
+			if err == nil {
+				ffmpegBin = local
 			}
 		}
-		ffmpegBin = found
+		if ffmpegBin == "" {
+			out = nil
+			found, findErr := exec.LookPath("ffmpeg")
+			if findErr != nil {
+				return FFmpegStatus{
+					Available: false,
+					Error:     "ffmpeg not found in app data or on PATH; video thumbnails and AI keyframes will be skipped",
+				}
+			}
+			ffmpegBin = found
+		}
 	}
 
-	out, err := exec.Command(ffmpegBin, "-version").CombinedOutput()
+	if out == nil {
+		out, err = exec.Command(ffmpegBin, "-version").CombinedOutput()
+	}
 	if err != nil {
 		return FFmpegStatus{
 			Available:  false,
@@ -72,6 +85,27 @@ func CheckFFmpeg(ffmpegOverride, ffprobeOverride string) FFmpegStatus {
 	}
 }
 
+// LocalFFmpegPath returns the per-user app-data install path without modifying PATH.
+func LocalFFmpegPath() string {
+	configDir, err := os.UserConfigDir()
+	if err != nil || configDir == "" {
+		return ""
+	}
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(configDir, "ai-media-organizer", "bin", name)
+}
+
+func isFileCandidate(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 // ExtractVideoKeyframes probes video duration/dimensions and extracts keyframes
 // at cfg.KeyframePositions (default 15%, 50%, 85%) for AI embedding averaging,
 // reusing cached keyframes when already present on disk.
@@ -82,6 +116,21 @@ func ExtractVideoKeyframes(
 	cfg Config,
 ) (VideoMetadata, error) {
 	cfg = cfg.normalized()
+	if status.FFmpegPath == "" {
+		local := LocalFFmpegPath()
+		if isFileCandidate(local) {
+			status.FFmpegPath = local
+		} else if found, err := exec.LookPath("ffmpeg"); err == nil {
+			status.FFmpegPath = found
+		}
+		if status.FFmpegPath != "" {
+			if _, err := exec.CommandContext(ctx, status.FFmpegPath, "-version").CombinedOutput(); err == nil {
+				status.Available = true
+			} else {
+				status.Error = fmt.Sprintf("ffmpeg failed health check: %v", err)
+			}
+		}
+	}
 	if !status.Available {
 		return VideoMetadata{}, fmt.Errorf("scanner: ffmpeg unavailable: %s", status.Error)
 	}

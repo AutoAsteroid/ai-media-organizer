@@ -40,6 +40,7 @@ type Service struct {
 	pickDir        DirPickerFn
 
 	mu                 sync.Mutex
+	ffmpegDownloadMu   sync.Mutex
 	rankingMu          sync.Mutex
 	visualQualityCache map[string]cachedVisualQuality
 	embedder           ai.Embedder
@@ -268,6 +269,26 @@ func (s *Service) GetSystemHealth() SystemHealth {
 	}
 	health.SidecarError = errMsg
 	return health
+}
+
+// DownloadFFmpeg installs a per-user static FFmpeg binary and returns its detected status.
+func (s *Service) DownloadFFmpeg() (scanner.FFmpegStatus, error) {
+	s.ffmpegDownloadMu.Lock()
+	defer s.ffmpegDownloadMu.Unlock()
+	err := scanner.DownloadFFmpeg(s.bgCtx(), func(p scanner.FFmpegDownloadProgress) {
+		s.emit("ffmpeg:download", p)
+	})
+	if err != nil {
+		s.emit("ffmpeg:download", scanner.FFmpegDownloadProgress{Phase: "error", Message: "FFmpeg download failed", Error: err.Error()})
+		return scanner.FFmpegStatus{}, err
+	}
+	status := scanner.CheckFFmpeg("", "")
+	if !status.Available {
+		err := fmt.Errorf("FFmpeg was downloaded but could not be detected: %s", status.Error)
+		s.emit("ffmpeg:download", scanner.FFmpegDownloadProgress{Phase: "error", Message: "FFmpeg installation could not be verified", Error: err.Error()})
+		return status, err
+	}
+	return status, nil
 }
 
 // EnsureModel loads modelID, returning ai.ErrConsentRequired if weights (or the

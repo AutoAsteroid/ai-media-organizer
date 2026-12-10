@@ -10,6 +10,7 @@ import type {
   DryRunPlan,
   DuplicateGroupDTO,
   EmbedSummary,
+  FFmpegStatus,
   FolderDTO,
   ModelDownloadProgress,
   OllamaStatusDTO,
@@ -32,6 +33,7 @@ interface WailsServiceBinding {
   EnsureSidecarStarted(): Promise<SidecarStatus>;
   BootstrapSidecar(allowInstall: boolean): Promise<SidecarStatus>;
   GetSystemHealth(): Promise<SystemHealth>;
+  DownloadFFmpeg(): Promise<FFmpegStatus>;
   EnsureModel(modelID: string, allowDownload: boolean): Promise<void>;
   CancelModelSetup(): Promise<void>;
   GetModelDownloadStatus(): Promise<ModelDownloadProgress>;

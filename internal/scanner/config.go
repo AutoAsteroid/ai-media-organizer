@@ -139,7 +139,7 @@ type Config struct {
 
 	ExtractVideoKeyframes bool
 	KeyframePositions     []float64 // Normalized positions in [0.0, 1.0], e.g. [0.15, 0.50, 0.85]
-	FFmpegPath            string    // Empty = auto-detect on PATH
+	FFmpegPath            string    // Empty = app-local binary, then PATH
 	FFprobePath           string    // Empty = auto-detect on PATH
 
 	Perceptual       PerceptualConfig
