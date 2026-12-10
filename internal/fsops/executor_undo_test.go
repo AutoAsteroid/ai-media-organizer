@@ -2,8 +2,10 @@ package fsops_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -632,14 +634,193 @@ func TestUndoSkipsMissingAndSourceConflict(t *testing.T) {
 
 	undoRes, err := fsops.UndoBatch(ctx, r, res.Batch.ID, nil)
 	if err != nil {
-		t.Fatalf("UndoBatch: %v", err)
+		t.Fatalf("UndoBatch should report preflight skips cleanly: %v", err)
 	}
 	if undoRes.Status != db.BatchStatusPartial || undoRes.SkippedMissing != 1 || undoRes.SkippedConflict != 1 {
-		t.Fatalf("expected 1 SkippedMissing and 1 SkippedConflict, got %+v", undoRes)
+		t.Fatalf("expected preflight to report 1 missing and 1 conflicting operation, got %+v", undoRes)
 	}
 	// Verify occupied source file was not overwritten.
 	data, _ := os.ReadFile(p2)
 	if string(data) != "new-file-occupying-src" {
 		t.Fatalf("expected occupying source file untouched, got %q", string(data))
 	}
+}
+
+func TestUndoRequiresNewestActiveBatch(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("UndoOrder", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := time.Now().UTC()
+	var older db.ApplyBatch
+	for i := 0; i < 2; i++ {
+		b := createLoggedUndoBatch(t, r, ws.ID, db.BatchTypeApply, created.Add(time.Duration(i)*time.Second), []db.OperationLog{
+			{ID: fmt.Sprintf("order-%d", i), SeqNo: 1, OpType: db.OpMove, SrcPath: fmt.Sprintf("/src/%d.jpg", i), DstPath: fmt.Sprintf("/dst/%d.jpg", i)},
+		})
+		if i == 0 {
+			older = b
+		}
+	}
+	if _, err := fsops.UndoBatch(ctx, r, older.ID, nil); err == nil || !strings.Contains(err.Error(), "out of order") {
+		t.Fatalf("expected LIFO rejection for older batch, got %v", err)
+	}
+}
+
+func TestUndoPreflightModifiedSwapLeavesCycleUntouched(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	pathA, pathB := filepath.Join(root, "a.jpg"), filepath.Join(root, "b.jpg")
+	if err := os.WriteFile(pathA, []byte("bravo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pathB, []byte("alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("SwapPreflight", []string{root}, filepath.Join(root, "out")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hAlpha, _ := scanner.ComputeXXHash64(pathB)
+	hBravo, _ := scanner.ComputeXXHash64(pathA)
+	if err := os.WriteFile(pathA, []byte("externally modified"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	batch := createLoggedUndoBatch(t, r, ws.ID, db.BatchTypeApply, time.Now().UTC(), []db.OperationLog{
+		{ID: "swap-a-b", SeqNo: 1, OpType: db.OpMove, SrcPath: pathA, DstPath: pathB, ExpectedXXHash: hAlpha},
+		{ID: "swap-b-a", SeqNo: 2, OpType: db.OpMove, SrcPath: pathB, DstPath: pathA, ExpectedXXHash: hBravo},
+	})
+	summary, err := fsops.UndoBatch(ctx, r, batch.ID, nil)
+	if err != nil || summary.SkippedModified != 1 {
+		t.Fatalf("UndoBatch summary=%+v err=%v", summary, err)
+	}
+	if data, _ := os.ReadFile(pathA); string(data) != "externally modified" {
+		t.Fatalf("modified cycle path changed: %q", data)
+	}
+	if data, _ := os.ReadFile(pathB); string(data) != "alpha" {
+		t.Fatalf("other cycle path changed: %q", data)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".undo-stage-") {
+			t.Fatalf("undo stranded staged path %q", entry.Name())
+		}
+	}
+}
+
+func TestUndoEarlierApplyAfterPurgeBatch(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "source.jpg"), filepath.Join(root, "output.jpg")
+	if err := os.WriteFile(src, []byte("copy contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("copy contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("PurgeOrder", []string{root}, filepath.Join(root, "out")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := scanner.ComputeXXHash64(dst)
+	apply := createLoggedUndoBatch(t, r, ws.ID, db.BatchTypeApply, time.Now().UTC(), []db.OperationLog{
+		{ID: "apply-copy", SeqNo: 1, OpType: db.OpCopy, SrcPath: src, DstPath: dst, ExpectedXXHash: hash},
+	})
+	if _, err := r.CreateBatch(ctx, db.ApplyBatch{
+		WorkspaceID: ws.ID, BatchType: db.BatchTypePurge, ApplyMode: "purge", Status: db.BatchStatusApplied,
+		CreatedAt: time.Now().UTC().Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsops.UndoBatch(ctx, r, apply.ID, nil); err != nil {
+		t.Fatalf("older apply should undo after purge: %v", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("expected apply output removed by undo, stat err=%v", err)
+	}
+}
+
+func TestUndoEarlierBatchAfterNewestPartialWithMissingFile(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	src := filepath.Join(root, "source.jpg")
+	olderDst, newerDst := filepath.Join(root, "older.jpg"), filepath.Join(root, "newer.jpg")
+	if err := os.WriteFile(src, []byte("contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(olderDst, []byte("contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("PartialOrder", []string{root}, filepath.Join(root, "out")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := scanner.ComputeXXHash64(olderDst)
+	created := time.Now().UTC()
+	older := createLoggedUndoBatch(t, r, ws.ID, db.BatchTypeApply, created, []db.OperationLog{
+		{ID: "older-copy", SeqNo: 1, OpType: db.OpCopy, SrcPath: src, DstPath: olderDst, ExpectedXXHash: hash},
+	})
+	newer := createLoggedUndoBatch(t, r, ws.ID, db.BatchTypeApply, created.Add(time.Second), []db.OperationLog{
+		{ID: "newer-copy", SeqNo: 1, OpType: db.OpCopy, SrcPath: src, DstPath: newerDst, ExpectedXXHash: hash},
+		{ID: "newer-mkdir", SeqNo: 2, OpType: db.OpMkdir, DstPath: filepath.Join(root, "created-folder")},
+	})
+	summary, err := fsops.UndoBatch(ctx, r, newer.ID, nil)
+	if err != nil || summary.Status != db.BatchStatusPartial || summary.SkippedMissing != 1 {
+		t.Fatalf("newest UndoBatch summary=%+v err=%v", summary, err)
+	}
+	if _, err := fsops.UndoBatch(ctx, r, older.ID, nil); err != nil {
+		t.Fatalf("older batch should be undoable after newest has no applied operations: %v", err)
+	}
+	if _, err := os.Stat(olderDst); !os.IsNotExist(err) {
+		t.Fatalf("expected older output removed by undo, stat err=%v", err)
+	}
+}
+
+func createLoggedUndoBatch(t *testing.T, r *repo.Repo, workspaceID string, batchType db.BatchType, createdAt time.Time, ops []db.OperationLog) db.ApplyBatch {
+	t.Helper()
+	b, err := r.CreateBatch(context.Background(), db.ApplyBatch{
+		WorkspaceID: workspaceID, BatchType: batchType, ApplyMode: "move", Status: db.BatchStatusApplied,
+		TotalOps: len(ops), SucceededOps: len(ops), CreatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range ops {
+		ops[i].BatchID = b.ID
+		ops[i].WorkspaceID = workspaceID
+		if ops[i].Status == "" {
+			ops[i].Status = db.OpStatusApplied
+		}
+	}
+	if err := r.AppendOperations(context.Background(), ops); err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

@@ -39,7 +39,9 @@ func (r *Repo) CreateBatch(ctx context.Context, b db.ApplyBatch) (db.ApplyBatch,
 func (r *Repo) GetBatch(ctx context.Context, batchID string) (db.ApplyBatch, error) {
 	row := r.sql.QueryRowContext(ctx, `
 		SELECT id, workspace_id, batch_type, apply_mode, operation_label, status,
-		       total_ops, succeeded_ops, failed_ops, created_at, undone_at
+		       total_ops, succeeded_ops, failed_ops, created_at, undone_at,
+		       (SELECT COUNT(*) FROM operations_log o WHERE o.batch_id = apply_batches.id
+		        AND o.status = 'applied' AND o.op_type NOT IN ('purge', 'mkdir'))
 		FROM apply_batches WHERE id = ?`, batchID)
 	b, err := scanBatch(row)
 	if err != nil {
@@ -58,10 +60,12 @@ func (r *Repo) GetBatch(ctx context.Context, batchID string) (db.ApplyBatch, err
 func (r *Repo) ListBatches(ctx context.Context, workspaceID string) ([]db.ApplyBatch, error) {
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT id, workspace_id, batch_type, apply_mode, operation_label, status,
-		       total_ops, succeeded_ops, failed_ops, created_at, undone_at
+		       total_ops, succeeded_ops, failed_ops, created_at, undone_at,
+		       (SELECT COUNT(*) FROM operations_log o WHERE o.batch_id = apply_batches.id
+	        AND o.status = 'applied' AND o.op_type NOT IN ('purge', 'mkdir'))
 		FROM apply_batches
 		WHERE workspace_id = ?
-		ORDER BY created_at DESC`, workspaceID)
+		ORDER BY created_at DESC, id DESC`, workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("repo: list apply_batches: %w", err)
 	}
@@ -87,6 +91,26 @@ func (r *Repo) ListBatches(ctx context.Context, workspaceID string) ([]db.ApplyB
 		out[i].TopErrors = errsByBatch[out[i].ID]
 	}
 	return out, nil
+}
+
+// PruneBatches retains the newest limit batches in a workspace. operations_log
+// rows are removed through the apply_batches foreign-key cascade.
+func (r *Repo) PruneBatches(ctx context.Context, workspaceID string, limit int) error {
+	if limit < 0 {
+		return fmt.Errorf("repo: invalid batch retention limit %d", limit)
+	}
+	_, err := r.sql.ExecContext(ctx, `
+		DELETE FROM apply_batches
+		WHERE workspace_id = ? AND id NOT IN (
+			SELECT id FROM apply_batches
+			WHERE workspace_id = ?
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
+		)`, workspaceID, workspaceID, limit)
+	if err != nil {
+		return fmt.Errorf("repo: prune apply_batches: %w", err)
+	}
+	return nil
 }
 
 const maxTopBatchErrors = 5
@@ -238,7 +262,7 @@ func scanBatch(r rowScanner) (db.ApplyBatch, error) {
 
 	err := r.Scan(
 		&b.ID, &b.WorkspaceID, &batchType, &b.ApplyMode, &b.OperationLabel, &status,
-		&b.TotalOps, &b.SucceededOps, &b.FailedOps, &createdStr, &undoneAt,
+		&b.TotalOps, &b.SucceededOps, &b.FailedOps, &createdStr, &undoneAt, &b.UndoableOps,
 	)
 	if err != nil {
 		return db.ApplyBatch{}, mapErrNotFound(err)

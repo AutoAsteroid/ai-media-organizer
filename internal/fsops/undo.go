@@ -57,11 +57,28 @@ func UndoBatch(
 	if batch.Status == db.BatchStatusUndone {
 		return UndoSummary{}, fmt.Errorf("fsops: batch %q is already undone", batchID)
 	}
+	if batch.SucceededOps == 0 || batch.UndoableOps == 0 {
+		return UndoSummary{}, fmt.Errorf("fsops: batch %q has no applied operations left to undo", batchID)
+	}
+	batches, err := r.ListBatches(ctx, batch.WorkspaceID)
+	if err != nil {
+		return UndoSummary{}, fmt.Errorf("fsops: list batches for undo order: %w", err)
+	}
+	for _, newer := range batches {
+		if newer.BatchType == db.BatchTypePurge || newer.SucceededOps == 0 || newer.UndoableOps == 0 || newer.Status == db.BatchStatusUndone {
+			continue
+		}
+		if newer.ID != batchID {
+			return UndoSummary{}, fmt.Errorf("fsops: batch %q cannot be undone out of order; undo newest active batch %q first", batchID, newer.ID)
+		}
+		break
+	}
 
 	ops, err := r.ListBatchOperations(ctx, batchID, true) // Reverse seq_no order
 	if err != nil {
 		return UndoSummary{}, fmt.Errorf("fsops: list operations for undo: %w", err)
 	}
+	preflightIssues := preflightUndoOperations(ops)
 
 	summary := UndoSummary{
 		BatchID:   batchID,
@@ -77,9 +94,13 @@ func UndoBatch(
 			srcKeysInBatch[canonicalPathKey(op.SrcPath)] = struct{}{}
 		}
 	}
+	blockedCycles := undoCyclesWithPreflightIssues(ops, preflightIssues)
 	stagedUndoPaths := make(map[string]string)
 	for _, op := range ops {
 		if op.Status != db.OpStatusApplied || (op.OpType != db.OpMove && op.OpType != db.OpQuarantineDup) {
+			continue
+		}
+		if _, unsafe := preflightIssues[op.ID]; unsafe || blockedCycles[op.ID] {
 			continue
 		}
 		if _, overlaps := srcKeysInBatch[canonicalPathKey(op.DstPath)]; !overlaps {
@@ -119,6 +140,22 @@ func UndoBatch(
 		}
 
 		summary.TotalOps++
+		if issue, unsafe := preflightIssues[op.ID]; unsafe {
+			_ = r.UpdateOperationStatus(ctx, op.ID, issue.status, issue.reason, &now)
+			switch issue.status {
+			case db.OpStatusSkippedMissing:
+				summary.SkippedMissing++
+			case db.OpStatusSkippedModified:
+				summary.SkippedModified++
+			case db.OpStatusFailed:
+				summary.FailedOps++
+			}
+			summary.Items = append(summary.Items, UndoItemReport{
+				OpID: op.ID, OpType: op.OpType, IsCompanion: op.IsCompanion,
+				SrcPath: op.SrcPath, DstPath: op.DstPath, Status: issue.status, Reason: issue.reason,
+			})
+			continue
+		}
 		if progressFn != nil {
 			progressFn(ExecProgress{
 				Phase:     "undo",
@@ -182,6 +219,105 @@ func UndoBatch(
 		progressFn(ExecProgress{Phase: "done", Processed: len(ops), Total: len(ops)})
 	}
 	return summary, nil
+}
+
+// undoCyclesWithPreflightIssues blocks staging for an entire connected move
+// cycle when any member failed preflight. This keeps the cycle's paths intact.
+func undoCyclesWithPreflightIssues(ops []db.OperationLog, issues map[string]undoPreflightIssue) map[string]bool {
+	var moves []db.OperationLog
+	for _, op := range ops {
+		if op.Status == db.OpStatusApplied && (op.OpType == db.OpMove || op.OpType == db.OpQuarantineDup) {
+			moves = append(moves, op)
+		}
+	}
+	parent := make([]int, len(moves))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(i int) int {
+		if parent[i] != i {
+			parent[i] = find(parent[i])
+		}
+		return parent[i]
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[rb] = ra
+		}
+	}
+	bySource := make(map[string]int, len(moves))
+	byDestination := make(map[string]int, len(moves))
+	for i, op := range moves {
+		bySource[canonicalPathKey(op.SrcPath)] = i
+		byDestination[canonicalPathKey(op.DstPath)] = i
+	}
+	for i, op := range moves {
+		if j, ok := bySource[canonicalPathKey(op.DstPath)]; ok {
+			union(i, j)
+		}
+		if j, ok := byDestination[canonicalPathKey(op.SrcPath)]; ok {
+			union(i, j)
+		}
+	}
+	blockedRoots := make(map[int]bool)
+	for i, op := range moves {
+		if _, bad := issues[op.ID]; bad {
+			blockedRoots[find(i)] = true
+		}
+	}
+	blocked := make(map[string]bool)
+	for i, op := range moves {
+		if blockedRoots[find(i)] {
+			blocked[op.ID] = true
+		}
+	}
+	return blocked
+}
+
+// preflightUndoOperations validates every currently terminal file target before
+// undo starts moving anything. Intermediate destinations consumed by a later
+// operation in the same batch are validated through that later operation instead.
+type undoPreflightIssue struct {
+	status db.OpStatus
+	reason string
+}
+
+func preflightUndoOperations(ops []db.OperationLog) map[string]undoPreflightIssue {
+	newerSources := make(map[string]int, len(ops))
+	for _, op := range ops {
+		if op.Status == db.OpStatusApplied && op.SrcPath != "" {
+			key := canonicalPathKey(op.SrcPath)
+			if op.SeqNo > newerSources[key] {
+				newerSources[key] = op.SeqNo
+			}
+		}
+	}
+	issues := make(map[string]undoPreflightIssue)
+	for _, op := range ops {
+		if op.Status != db.OpStatusApplied || op.OpType == db.OpMkdir || op.OpType == db.OpPurge {
+			continue
+		}
+		if newerSources[canonicalPathKey(op.DstPath)] > op.SeqNo {
+			continue
+		}
+		if _, err := os.Stat(op.DstPath); err != nil {
+			if os.IsNotExist(err) {
+				issues[op.ID] = undoPreflightIssue{status: db.OpStatusSkippedMissing, reason: "file missing from destination (moved or deleted externally)"}
+			} else {
+				issues[op.ID] = undoPreflightIssue{status: db.OpStatusFailed, reason: fmt.Sprintf("cannot access destination: %v", err)}
+			}
+			continue
+		}
+		if op.ExpectedXXHash != "" {
+			actual, err := scanner.ComputeXXHash64(op.DstPath)
+			if err != nil || actual != op.ExpectedXXHash {
+				issues[op.ID] = undoPreflightIssue{status: db.OpStatusSkippedModified, reason: "file hash changed externally since Apply"}
+			}
+		}
+	}
+	return issues
 }
 
 func revertSingleOp(ctx context.Context, r *repo.Repo, op db.OperationLog) (db.OpStatus, string) {

@@ -385,6 +385,9 @@ func ExecuteBatchRename(
 	if err := r.UpdateBatchStatus(ctx, batch.ID, finalStatus, totalLogged, res.Succeeded, res.Failed, nil); err != nil {
 		return res, fmt.Errorf("fsops: update rename batch status: %w", err)
 	}
+	if err := r.PruneBatches(ctx, batch.WorkspaceID, 10); err != nil {
+		return res, err
+	}
 	batch.Status = finalStatus
 	batch.TotalOps = totalLogged
 	batch.SucceededOps = res.Succeeded

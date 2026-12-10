@@ -297,6 +297,7 @@ export interface ApplyBatch {
   TotalOps: number;
   SucceededOps: number;
   FailedOps: number;
+  undoable_ops: number;
   CreatedAt: string;
   UndoneAt?: string;
   top_errors?: BatchErrorSummary[];

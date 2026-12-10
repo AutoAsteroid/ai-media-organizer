@@ -158,6 +158,9 @@ export function DryRunAndHistoryModal({
   };
 
   const applyBlockedByGuardrail = Boolean(plan?.all_review_unclassified && !confirmUnclassifiedReview);
+  const canUndoBatch = (b: ApplyBatch) =>
+    b.BatchType !== "purge" && b.Status !== "undone" && b.SucceededOps > 0 && b.undoable_ops > 0;
+  const newestActiveBatch = batches.find(canUndoBatch);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -469,8 +472,9 @@ export function DryRunAndHistoryModal({
               {batches.length === 0 ? (
                 <p className="py-10 text-center text-xs text-slate-500">No batches have been executed yet.</p>
               ) : (
-                batches.map((b) => {
-                  const canUndo = b.BatchType !== "purge" && b.Status !== "undone";
+                <>
+                {batches.map((b) => {
+                  const canUndo = canUndoBatch(b) && b.ID === newestActiveBatch?.ID;
                   const topErrs = b.top_errors || [];
                   return (
                     <div key={b.ID} className="rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs">
@@ -499,10 +503,19 @@ export function DryRunAndHistoryModal({
                         <button
                           disabled={busy || !canUndo}
                           onClick={() => handleUndo(b.ID)}
+                          title={canUndoBatch(b) && b.ID !== newestActiveBatch?.ID ? "Undo newer batches first" : undefined}
                           className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          {b.Status === "undone" ? "Undone" : "Undo Batch"}
+                          {b.Status === "undone"
+                            ? "Undone"
+                            : b.BatchType === "purge"
+                              ? "Cannot Undo"
+                              : b.SucceededOps === 0 || b.undoable_ops === 0
+                                ? "No Undoable Ops"
+                                : b.ID === newestActiveBatch?.ID
+                                  ? "Undo Batch"
+                                  : "Undo Newer First"}
                         </button>
                       </div>
                       {topErrs.length > 0 && (
@@ -516,7 +529,8 @@ export function DryRunAndHistoryModal({
                       )}
                     </div>
                   );
-                })
+                })}
+                </>
               )}
             </div>
           )}

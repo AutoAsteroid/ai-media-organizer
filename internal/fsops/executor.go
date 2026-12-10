@@ -402,6 +402,9 @@ func executePlannedOps(
 	if err := r.UpdateBatchStatus(ctx, batch.ID, finalStatus, totalLogged, res.Succeeded, res.Failed, nil); err != nil {
 		return res, fmt.Errorf("fsops: update batch status: %w", err)
 	}
+	if err := r.PruneBatches(ctx, batch.WorkspaceID, 10); err != nil {
+		return res, err
+	}
 	batch.Status = finalStatus
 	batch.TotalOps = totalLogged
 	batch.SucceededOps = res.Succeeded
@@ -567,6 +570,9 @@ func PurgeQuarantine(
 		finalStatus = db.BatchStatusPartial
 	}
 	if err := r.UpdateBatchStatus(ctx, purgeBatch.ID, finalStatus, len(logs), res.PurgedFiles, res.Failed, nil); err != nil {
+		return res, err
+	}
+	if err := r.PruneBatches(ctx, purgeBatch.WorkspaceID, 10); err != nil {
 		return res, err
 	}
 	purgeBatch.Status = finalStatus

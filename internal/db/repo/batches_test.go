@@ -2,6 +2,7 @@ package repo_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -72,5 +73,48 @@ func TestBatchesAndCompanionOperationLogs(t *testing.T) {
 	batches, err := r.ListBatches(ctx, ws.ID)
 	if err != nil || len(batches) != 1 || len(batches[0].TopErrors) != 1 || batches[0].OperationLabel != "rename" {
 		t.Fatalf("unexpected ListBatches: %+v err=%v", batches, err)
+	}
+}
+
+func TestPruneBatchesKeepsNewestTenAndCascadesOperations(t *testing.T) {
+	ctx := context.Background()
+	store, r := newTestRepo(t)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("Retention", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC()
+	var ids []string
+	for i := 0; i < 12; i++ {
+		b, err := r.CreateBatch(ctx, db.ApplyBatch{
+			WorkspaceID: ws.ID, BatchType: db.BatchTypeApply, ApplyMode: "copy",
+			Status: db.BatchStatusApplied, CreatedAt: base.Add(time.Duration(i) * time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, b.ID)
+		if err := r.AppendOperations(ctx, []db.OperationLog{{
+			ID: fmt.Sprintf("op-%02d", i), BatchID: b.ID, WorkspaceID: ws.ID,
+			SeqNo: 1, OpType: db.OpCopy, SrcPath: fmt.Sprintf("src-%d", i), DstPath: fmt.Sprintf("dst-%d", i),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.PruneBatches(ctx, ws.ID, 10); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := r.ListBatches(ctx, ws.ID)
+	if err != nil || len(batches) != 10 {
+		t.Fatalf("expected 10 retained batches, got %d err=%v", len(batches), err)
+	}
+	for _, b := range batches {
+		if b.ID == ids[0] || b.ID == ids[1] {
+			t.Fatalf("old batch %q was retained", b.ID)
+		}
+	}
+	var logCount int
+	if err := store.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM operations_log`).Scan(&logCount); err != nil || logCount != 10 {
+		t.Fatalf("expected 10 cascaded operation rows, got %d err=%v", logCount, err)
 	}
 }

@@ -289,6 +289,7 @@ type ApplyBatch struct {
 	TotalOps       int
 	SucceededOps   int
 	FailedOps      int
+	UndoableOps    int `json:"undoable_ops"`
 	CreatedAt      time.Time
 	UndoneAt       *time.Time
 	TopErrors      []BatchErrorSummary `json:"top_errors,omitempty"`
