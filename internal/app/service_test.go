@@ -250,7 +250,7 @@ func TestEndToEndServiceFlow(t *testing.T) {
 	}
 
 	// Deleting the Beaches folder moves beach.png cleanly back into Review instead of orphaning it.
-	if err := svc.DeleteFolder(ws.ID, modeCView.Items[0].FolderID); err != nil {
+	if _, err := svc.DeleteFolder(ws.ID, modeCView.Items[0].FolderID); err != nil {
 		t.Fatalf("DeleteFolder Beaches: %v", err)
 	}
 	afterDelView, err := svc.GetWorkspaceView(ws.ID)

@@ -162,6 +162,11 @@ export interface FolderDTO {
   rel_path: string;
 }
 
+export interface DeleteFolderResultDTO {
+  deleted_folder_ids: string[];
+  review_folder_id: string;
+}
+
 export interface RuleDTO {
   id: string;
   folder_id: string;

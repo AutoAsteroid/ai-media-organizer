@@ -137,23 +137,88 @@ func (r *Repo) UpdateFolderVectors(
 	return requireOneRow(res)
 }
 
-// DeleteFolder removes a non-system folder (cascading to descendant subfolders
-// and rules) and moves any affected assignments cleanly back to the 'Review' bucket.
-func (r *Repo) DeleteFolder(ctx context.Context, id string) error {
+// FolderDeleteResult contains the deleted subtree IDs and the Review destination.
+type FolderDeleteResult struct {
+	DeletedFolderIDs []string
+	ReviewFolderID   string
+}
+
+// DeleteFolder removes a non-system folder subtree and reassigns only its media
+// assignments to Review, all within one transaction.
+func (r *Repo) DeleteFolderSubtree(ctx context.Context, workspaceID, id string) (FolderDeleteResult, error) {
 	f, err := r.GetFolder(ctx, id)
 	if err != nil {
-		return err
+		return FolderDeleteResult{}, err
+	}
+	if f.WorkspaceID != workspaceID {
+		return FolderDeleteResult{}, errors.New("repo: folder does not belong to workspace")
 	}
 	if f.IsSystem {
-		return errors.New("repo: cannot delete system folder")
+		return FolderDeleteResult{}, errors.New("repo: cannot delete system folder")
 	}
 	reviewFolder, err := r.EnsureReviewFolder(ctx, f.WorkspaceID)
 	if err != nil {
-		return fmt.Errorf("repo: ensure review folder before delete: %w", err)
+		return FolderDeleteResult{}, fmt.Errorf("repo: ensure review folder before delete: %w", err)
 	}
 
 	now := formatTime(time.Now().UTC())
-	return r.store.WithTx(ctx, func(tx *sql.Tx) error {
+	result := FolderDeleteResult{ReviewFolderID: reviewFolder.ID}
+	err = r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			WITH RECURSIVE subtree(id) AS (
+				SELECT id FROM folders WHERE id = ? AND workspace_id = ?
+				UNION ALL
+				SELECT child.id FROM folders child
+				JOIN subtree parent ON child.parent_id = parent.id
+				WHERE child.workspace_id = ?
+			)
+			SELECT id FROM subtree`, id, workspaceID, workspaceID)
+		if err != nil {
+			return fmt.Errorf("repo: collect folder subtree: %w", err)
+		}
+		for rows.Next() {
+			var deletedID string
+			if err := rows.Scan(&deletedID); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("repo: scan folder subtree: %w", err)
+			}
+			result.DeletedFolderIDs = append(result.DeletedFolderIDs, deletedID)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("repo: read folder subtree: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("repo: close folder subtree rows: %w", err)
+		}
+		if len(result.DeletedFolderIDs) == 0 {
+			return db.ErrNotFound
+		}
+
+		_, err = tx.ExecContext(ctx, `
+			WITH RECURSIVE subtree(id) AS (
+				SELECT id FROM folders WHERE id = ? AND workspace_id = ?
+				UNION ALL
+				SELECT child.id FROM folders child
+				JOIN subtree parent ON child.parent_id = parent.id
+				WHERE child.workspace_id = ?
+			)
+			UPDATE assignments
+			SET folder_id = ?,
+			    source = 'review',
+			    confidence = 0,
+			    margin = 0,
+			    matched_rule_id = NULL,
+			    is_seed = 0,
+			    is_locked = 0,
+			    proposed_rel_path = 'Review/' || COALESCE((SELECT filename FROM media_items WHERE media_items.id = assignments.media_id), ''),
+			    updated_at = ?
+			WHERE workspace_id = ? AND folder_id IN (SELECT id FROM subtree)`,
+			id, workspaceID, workspaceID, reviewFolder.ID, now, workspaceID)
+		if err != nil {
+			return fmt.Errorf("repo: reassign deleted subtree items to Review: %w", err)
+		}
+
 		res, err := tx.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id)
 		if err != nil {
 			return fmt.Errorf("repo: delete folder: %w", err)
@@ -161,8 +226,22 @@ func (r *Repo) DeleteFolder(ctx context.Context, id string) error {
 		if err := requireOneRow(res); err != nil {
 			return err
 		}
-		return reassignOrphanedToReviewTx(ctx, tx, f.WorkspaceID, reviewFolder.ID, now)
+		return nil
 	})
+	if err != nil {
+		return FolderDeleteResult{}, err
+	}
+	return result, nil
+}
+
+// DeleteFolder preserves the legacy error-only API for repository callers.
+func (r *Repo) DeleteFolder(ctx context.Context, id string) error {
+	f, err := r.GetFolder(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = r.DeleteFolderSubtree(ctx, f.WorkspaceID, id)
+	return err
 }
 
 // ReassignNullFoldersToReview moves any workspace assignments whose folder_id

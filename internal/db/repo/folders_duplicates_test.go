@@ -153,6 +153,70 @@ func TestFolderUniqueConstraintsRulesAssignmentsAndCascades(t *testing.T) {
 	}
 }
 
+func TestDeleteFolderSubtreeReassignsOnlyDescendantItems(t *testing.T) {
+	ctx := context.Background()
+	_, r := newTestRepo(t)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("DeleteSubtree", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendant, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, ParentID: &target.ID, Name: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Unrelated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := r.EnsureReviewFolder(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "target-item", WorkspaceID: ws.ID, SourcePath: "/src/target.jpg", Filename: "target.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 1, XXHash64: "target", FileModifiedAt: now},
+		{ID: "child-item", WorkspaceID: ws.ID, SourcePath: "/src/child.jpg", Filename: "child.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 1, XXHash64: "child", FileModifiedAt: now},
+		{ID: "unrelated-item", WorkspaceID: ws.ID, SourcePath: "/src/unrelated.jpg", Filename: "unrelated.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 1, XXHash64: "unrelated", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{
+		{MediaID: "target-item", WorkspaceID: ws.ID, FolderID: &target.ID, Source: db.SourceManual, Confidence: 0.9, Margin: 0.4, IsSeed: true, IsLocked: true, ProposedRelPath: "Target/target.jpg"},
+		{MediaID: "child-item", WorkspaceID: ws.ID, FolderID: &descendant.ID, Source: db.SourceAI, Confidence: 0.8, Margin: 0.3, ProposedRelPath: "Target/Child/child.jpg"},
+		{MediaID: "unrelated-item", WorkspaceID: ws.ID, FolderID: &unrelated.ID, Source: db.SourceRule, Confidence: 1, Margin: 1, ProposedRelPath: "Unrelated/unrelated.jpg"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := r.DeleteFolderSubtree(ctx, ws.ID, target.ID)
+	if err != nil {
+		t.Fatalf("DeleteFolderSubtree: %v", err)
+	}
+	deleted := map[string]bool{}
+	for _, id := range result.DeletedFolderIDs {
+		deleted[id] = true
+	}
+	if len(deleted) != 2 || !deleted[target.ID] || !deleted[descendant.ID] || result.ReviewFolderID != review.ID {
+		t.Fatalf("unexpected subtree result: %+v", result)
+	}
+	wantPaths := map[string]string{"target-item": "Review/target.jpg", "child-item": "Review/child.jpg"}
+	for id, wantPath := range wantPaths {
+		a, err := r.GetAssignment(ctx, id)
+		if err != nil || a.FolderID == nil || *a.FolderID != review.ID || a.Source != db.SourceReview ||
+			a.Confidence != 0 || a.Margin != 0 || a.IsSeed || a.IsLocked || a.ProposedRelPath != wantPath {
+			t.Fatalf("expected %s reassigned with Review metadata, got %+v err=%v", id, a, err)
+		}
+	}
+	kept, err := r.GetAssignment(ctx, "unrelated-item")
+	if err != nil || kept.FolderID == nil || *kept.FolderID != unrelated.ID || kept.Source != db.SourceRule || kept.ProposedRelPath != "Unrelated/unrelated.jpg" {
+		t.Fatalf("unrelated assignment was modified: %+v err=%v", kept, err)
+	}
+}
+
 func TestDuplicateGroups(t *testing.T) {
 	ctx := context.Background()
 	_, r := newTestRepo(t)

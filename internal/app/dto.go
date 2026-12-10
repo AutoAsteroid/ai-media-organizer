@@ -97,6 +97,12 @@ type FolderDTO struct {
 	RelPath     string `json:"rel_path"`
 }
 
+// DeleteFolderResultDTO supports an immediate local workspace-view update.
+type DeleteFolderResultDTO struct {
+	DeletedFolderIDs []string `json:"deleted_folder_ids"`
+	ReviewFolderID   string   `json:"review_folder_id"`
+}
+
 // RuleDTO represents a deterministic pre-AI routing rule attached to a folder.
 type RuleDTO struct {
 	ID               string   `json:"id"`

@@ -12,6 +12,7 @@ import type {
   EmbedSummary,
   FFmpegStatus,
   FolderDTO,
+  DeleteFolderResultDTO,
   ModelDownloadProgress,
   OllamaStatusDTO,
   PurgeResult,
@@ -56,7 +57,7 @@ interface WailsServiceBinding {
   GetWorkspaceView(workspaceID: string): Promise<WorkspaceViewDTO>;
   CreateFolder(workspaceID: string, parentID: string, name: string, description: string): Promise<FolderDTO>;
   RenameFolder(workspaceID: string, folderID: string, name: string, description: string): Promise<void>;
-  DeleteFolder(workspaceID: string, folderID: string): Promise<void>;
+  DeleteFolder(workspaceID: string, folderID: string): Promise<DeleteFolderResultDTO>;
   ImportDestinationTree(workspaceID: string, maxDepth: number, seedFromExisting: boolean): Promise<unknown>;
   CreateRule(req: SaveRuleRequest): Promise<RuleDTO>;
   DeleteRule(workspaceID: string, ruleID: string): Promise<void>;

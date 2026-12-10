@@ -1238,12 +1238,13 @@ func hasSiblingFolderName(folders []db.Folder, parentID *string, excludeID, cand
 }
 
 // DeleteFolder deletes a virtual category node and its children/rules.
-func (s *Service) DeleteFolder(workspaceID, folderID string) error {
-	if err := s.repo.DeleteFolder(s.bgCtx(), folderID); err != nil {
-		return err
+func (s *Service) DeleteFolder(workspaceID, folderID string) (DeleteFolderResultDTO, error) {
+	result, err := s.repo.DeleteFolderSubtree(s.bgCtx(), workspaceID, folderID)
+	if err != nil {
+		return DeleteFolderResultDTO{}, err
 	}
 	s.invalidateSession(workspaceID)
-	return nil
+	return DeleteFolderResultDTO{DeletedFolderIDs: result.DeletedFolderIDs, ReviewFolderID: result.ReviewFolderID}, nil
 }
 
 // ImportDestinationTree imports an existing destination directory hierarchy.

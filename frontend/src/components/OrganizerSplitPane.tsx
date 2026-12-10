@@ -2,6 +2,8 @@ import { useMemo, useRef, useState, useEffect } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   FileText,
   Filter,
   Folder,
@@ -45,7 +47,7 @@ interface Props {
   onRunAISort: (req?: ClassifyRequest) => Promise<void>;
   onEnsureEmbeddings: () => Promise<boolean>;
   onFindSimilar?: (item: OrganizerItemDTO) => void;
-  onViewChange: (next: WorkspaceViewDTO) => void;
+  onViewChange: (next: WorkspaceViewDTO | ((current: WorkspaceViewDTO) => WorkspaceViewDTO)) => void;
   onRefresh: () => void;
   selectedManualIDs: string[];
   onToggleManualSelection: (mediaID: string) => void;
@@ -81,6 +83,8 @@ export function OrganizerSplitPane({
 }: Props) {
   const [activeMethod, setActiveMethod] = useState<"folders" | "examples" | "discover">("folders");
   const [selectedFolderID, setSelectedFolderID] = useState<string>("all");
+  const [collapsedFolderIDs, setCollapsedFolderIDs] = useState<Set<string>>(() => new Set());
+  const [pendingDeleteReviewID, setPendingDeleteReviewID] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
 
@@ -125,6 +129,24 @@ export function OrganizerSplitPane({
   const [showThresholdHelp, setShowThresholdHelp] = useState(false);
   const reclassifyTimerRef = useRef<number | null>(null);
   const reclassifySeqRef = useRef(0);
+  const pendingDeleteRefreshRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setCollapsedFolderIDs(new Set());
+  }, [view.workspace.id]);
+
+  useEffect(() => {
+    if (!pendingDeleteReviewID) {
+      pendingDeleteRefreshRef.current = null;
+      return;
+    }
+    const hasReviewFolder = view.folders.some((folder) => folder.id === pendingDeleteReviewID);
+    if (!hasReviewFolder && pendingDeleteRefreshRef.current !== pendingDeleteReviewID) {
+      pendingDeleteRefreshRef.current = pendingDeleteReviewID;
+      onRefresh();
+    }
+    setPendingDeleteReviewID(null);
+  }, [pendingDeleteReviewID, view.folders, onRefresh]);
 
   useEffect(() => {
     if (reclassifyTimerRef.current !== null) return;
@@ -314,9 +336,51 @@ export function OrganizerSplitPane({
   };
 
   const handleDeleteFolder = async (folderID: string) => {
-    await backend().DeleteFolder(view.workspace.id, folderID);
-    if (selectedFolderID === folderID) setSelectedFolderID("all");
-    onRefresh();
+    const result = await backend().DeleteFolder(view.workspace.id, folderID);
+    const deletedIDs = new Set(result.deleted_folder_ids || []);
+    setPendingDeleteReviewID(result.review_folder_id);
+    onViewChange((current) => {
+      if (!current.folders.some((folder) => folder.id === result.review_folder_id)) return current;
+      const sourceDeltas: Record<string, number> = {};
+      let movedCount = 0;
+      const items = current.items.map((item) => {
+        if (!deletedIDs.has(item.folder_id)) return item;
+        const oldSource = item.source || "unassigned";
+        sourceDeltas[oldSource] = (sourceDeltas[oldSource] || 0) - 1;
+        sourceDeltas.review = (sourceDeltas.review || 0) + 1;
+        movedCount++;
+        return {
+          ...item,
+          folder_id: result.review_folder_id,
+          source: "review" as const,
+          confidence: 0,
+          margin: 0,
+          is_seed: false,
+          is_locked: false,
+          proposed_rel_path: `Review/${item.filename}`,
+        };
+      });
+      const folders = current.folders
+        .filter((folder) => !deletedIDs.has(folder.id))
+        .map((folder) => folder.id === result.review_folder_id
+          ? { ...folder, item_count: folder.item_count + movedCount }
+          : folder);
+      const bySource = { ...current.by_source };
+      for (const [source, delta] of Object.entries(sourceDeltas)) {
+        bySource[source] = Math.max(0, (bySource[source] || 0) + delta);
+      }
+      const rules = current.rules.filter((rule) => !deletedIDs.has(rule.folder_id));
+      return { ...current, folders, items, by_source: bySource, rules };
+    });
+    setCollapsedFolderIDs((current) => new Set([...current].filter((id) => !deletedIDs.has(id))));
+    if (deletedIDs.has(selectedFolderID)) {
+      if (view.folders.some((folder) => folder.id === result.review_folder_id)) {
+        handleSelectFolder(result.review_folder_id);
+      } else {
+        setSelectedFolderID("all");
+        setSourceFilter("all");
+      }
+    }
   };
 
   const handleAddRule = async () => {
@@ -383,17 +447,28 @@ export function OrganizerSplitPane({
     }
   };
 
+  const itemsByFolder = useMemo(() => {
+    const grouped = new Map<string, OrganizerItemDTO[]>();
+    for (const item of view.items) {
+      if (!item.folder_id) continue;
+      const list = grouped.get(item.folder_id) || [];
+      list.push(item);
+      grouped.set(item.folder_id, list);
+    }
+    return grouped;
+  }, [view.items]);
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return view.items.filter((it) => {
-      if (selectedFolderID !== "all" && it.folder_id !== selectedFolderID) return false;
+    const baseItems = selectedFolderID === "all" ? view.items : itemsByFolder.get(selectedFolderID) || [];
+    return baseItems.filter((it) => {
       if (sourceFilter !== "all" && it.source !== sourceFilter) return false;
       if (q && !it.filename.toLowerCase().includes(q) && !it.proposed_rel_path.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [view.items, selectedFolderID, sourceFilter, search]);
+  }, [view.items, itemsByFolder, selectedFolderID, sourceFilter, search]);
 
   const rulesByFolder = useMemo(() => {
     const map = new Map<string, RuleDTO[]>();
@@ -407,6 +482,7 @@ export function OrganizerSplitPane({
 
   // Virtualized multi-column grid container
   const gridScrollRef = useRef<HTMLDivElement>(null);
+  const treeScrollRef = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState(4);
 
   useEffect(() => {
@@ -449,8 +525,7 @@ export function OrganizerSplitPane({
     overscan: 4,
   });
 
-  const sortedFolders = useMemo(() => {
-    // Depth-first tree ordering so subfolders render directly beneath their parent.
+  const folderChildren = useMemo(() => {
     const children = new Map<string, FolderDTO[]>();
     for (const f of view.folders) {
       const pid = f.parent_id || "__root__";
@@ -458,21 +533,55 @@ export function OrganizerSplitPane({
       list.push(f);
       children.set(pid, list);
     }
-    const ordered: FolderDTO[] = [];
-    const visit = (pid: string) => {
-      const list = (children.get(pid) || []).slice().sort((a, b) => {
+    for (const list of children.values()) {
+      list.sort((a, b) => {
         if (a.is_system !== b.is_system) return a.is_system ? 1 : -1;
         if (a.is_system && b.is_system && a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
         return a.name.localeCompare(b.name);
       });
-      for (const f of list) {
+    }
+    return children;
+  }, [view.folders]);
+
+  const sortedFolders = useMemo(() => {
+    // Depth-first ordering keeps children immediately below their parent.
+    const ordered: FolderDTO[] = [];
+    const visit = (pid: string) => {
+      for (const f of folderChildren.get(pid) || []) {
         ordered.push(f);
         visit(f.id);
       }
     };
     visit("__root__");
     return ordered;
+  }, [folderChildren]);
+
+  const visibleFolders = useMemo(() => {
+    const folderByID = new Map(sortedFolders.map((folder) => [folder.id, folder]));
+    return sortedFolders.filter((folder) => {
+      let parentID = folder.parent_id;
+      while (parentID) {
+        if (collapsedFolderIDs.has(parentID)) return false;
+        parentID = folderByID.get(parentID)?.parent_id || "";
+      }
+      return true;
+    });
+  }, [sortedFolders, collapsedFolderIDs]);
+
+  const foldersWithChildren = useMemo(() => {
+    const parents = new Set<string>();
+    for (const folder of view.folders) {
+      if (folder.parent_id) parents.add(folder.parent_id);
+    }
+    return parents;
   }, [view.folders]);
+
+  const treeVirtualizer = useVirtualizer({
+    count: visibleFolders.length + 1,
+    getScrollElement: () => treeScrollRef.current,
+    estimateSize: () => 36,
+    overscan: 8,
+  });
 
   const assignableFolders = useMemo(
     () => sortedFolders.filter((f) => !isTriageFolder(f)),
@@ -807,31 +916,40 @@ export function OrganizerSplitPane({
             </div>
           </div>
 
-        <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
-          <button
-            onClick={() => handleSelectFolder("all")}
-            title="Show every media item in the workspace."
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
-              selectedFolderID === "all" ? "bg-indigo-600/20 text-indigo-200" : "text-slate-300 hover:bg-slate-800/70"
-            }`}
-          >
-            <span className="flex items-center gap-1.5 font-medium">
-              <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
-              All Items
-            </span>
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
-              {view.total_items}
-            </span>
-          </button>
-
-          {sortedFolders.map((f) => {
+        <div ref={treeScrollRef} className="flex-1 overflow-y-auto p-2">
+          <div style={{ height: `${treeVirtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}>
+          {treeVirtualizer.getVirtualItems().map((virtualRow) => {
+            if (virtualRow.index === 0) {
+              return (
+                <button
+                  key={virtualRow.key}
+                  onClick={() => handleSelectFolder("all")}
+                  title="Show every media item in the workspace."
+                  style={{ position: "absolute", top: 0, left: 0, width: "100%", height: `${virtualRow.size}px`, transform: `translateY(${virtualRow.start}px)` }}
+                  className={`flex items-center justify-between rounded-lg px-2.5 text-left text-xs ${
+                    selectedFolderID === "all" ? "bg-indigo-600/20 text-indigo-200" : "text-slate-300 hover:bg-slate-800/70"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
+                    All Items
+                  </span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
+                    {view.total_items}
+                  </span>
+                </button>
+              );
+            }
+            const f = visibleFolders[virtualRow.index - 1];
+            if (!f) return null;
             const active = selectedFolderID === f.id;
             const isTriageBucket = isTriageFolder(f);
             const isDrop = dropTargetID === f.id;
             const folderRules = rulesByFolder.get(f.id) || [];
             return (
               <div
-                key={f.id}
+                key={virtualRow.key}
+                style={{ position: "absolute", top: 0, left: 0, width: "100%", height: `${virtualRow.size}px`, transform: `translateY(${virtualRow.start}px)`, paddingLeft: `${8 + f.depth * 14}px` }}
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDropTargetID(f.id);
@@ -843,7 +961,6 @@ export function OrganizerSplitPane({
                   const mid = draggedMediaID || e.dataTransfer.getData("text/plain");
                   if (mid) void handleAssignToFolder(mid, f.id);
                 }}
-                style={{ paddingLeft: `${8 + f.depth * 14}px` }}
                 className={`group flex items-center justify-between rounded-lg pr-1.5 py-1.5 text-xs transition ${
                   isDrop
                     ? "border border-indigo-400 bg-indigo-600/30 text-white"
@@ -852,6 +969,24 @@ export function OrganizerSplitPane({
                       : "text-slate-300 hover:bg-slate-800/70"
                 }`}
               >
+                {foldersWithChildren.has(f.id) ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCollapsedFolderIDs((current) => {
+                        const next = new Set(current);
+                        if (next.has(f.id)) next.delete(f.id);
+                        else next.add(f.id);
+                        return next;
+                      });
+                    }}
+                    aria-label={collapsedFolderIDs.has(f.id) ? `Expand ${f.name}` : `Collapse ${f.name}`}
+                    className="mr-0.5 rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
+                  >
+                    {collapsedFolderIDs.has(f.id) ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                ) : <span className="mr-0.5 w-4 shrink-0" />}
                 <button
                   onClick={() => handleSelectFolder(f.id)}
                   onDoubleClick={() => {
@@ -923,12 +1058,13 @@ export function OrganizerSplitPane({
                     </div>
                   )}
                   <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                    {f.item_count}
+                    {itemsByFolder.get(f.id)?.length || 0}
                   </span>
                 </div>
               </div>
             );
           })}
+          </div>
         </div>
       </aside>
 

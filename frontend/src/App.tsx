@@ -202,6 +202,14 @@ export default function App() {
     setLastSavedBatch(activeApply || null);
   }, []);
 
+  const updateWorkspaceViewLocally = useCallback((next: WorkspaceViewDTO | ((current: WorkspaceViewDTO) => WorkspaceViewDTO)) => {
+    setView((current) => {
+      if (!current) return current;
+      const updated = typeof next === "function" ? next(current) : next;
+      return current.workspace.id === updated.workspace.id ? updated : current;
+    });
+  }, []);
+
   const refreshDuplicateGroups = useCallback(async (wsID: string) => {
     if (!hasWailsBridge() || !wsID) return;
     const groupsEpoch = ++dupGroupsRefreshEpochRef.current;
@@ -823,7 +831,7 @@ export default function App() {
               });
               setActiveTab("search");
             }}
-            onViewChange={setView}
+            onViewChange={updateWorkspaceViewLocally}
             onRefresh={() => void refreshWorkspaceData(activeWS.id)}
             selectedManualIDs={selectedManualIDs}
             onToggleManualSelection={toggleManualSelection}
