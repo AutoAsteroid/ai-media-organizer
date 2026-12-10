@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
 import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
+import { PaginationBar } from "./PaginationBar";
 import type {
   FolderDTO,
   SemanticSearchResultDTO,
@@ -75,6 +76,8 @@ export function SemanticSearchTab({
   const [assignBusy, setAssignBusy] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [suggestions, setSuggestions] = useState<string[]>(FALLBACK_SUGGESTIONS);
+  const [page, setPage] = useState(1);
+  const pageSize = 100;
 
   const requestSeqRef = useRef(0);
   const lastSimilarNonceRef = useRef(0);
@@ -287,6 +290,10 @@ export function SemanticSearchTab({
     const threshold = minMatchPct / 100;
     return results.filter((r) => r.score >= threshold);
   }, [results, minMatchPct]);
+  useEffect(() => { setPage(1); }, [query, submittedQuery, activeMode, minMatchPct, similarTrigger?.nonce]);
+  const pageCount = Math.max(1, Math.ceil(visibleResults.length / pageSize));
+  useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
+  const pageResults = visibleResults.slice((page - 1) * pageSize, page * pageSize);
 
   const handleAssignSelectedToFolder = async () => {
     if (!effectiveTargetFolderID || selectedIDs.length === 0) return;
@@ -519,7 +526,7 @@ export function SemanticSearchTab({
                 onClick={() => onSetSelection(visibleResults.map((item) => item.media_id))}
                 className="rounded px-2 py-1 text-emerald-200 hover:bg-emerald-900/60 hover:text-white disabled:opacity-40"
               >
-                Select All
+                Select All {visibleResults.length} Matches
               </button>
               <button
                 type="button"
@@ -592,8 +599,10 @@ export function SemanticSearchTab({
               )}
             </div>
 
+            <div className="mb-3"><PaginationBar total={visibleResults.length} page={page} pageSize={pageSize} onPageChange={setPage} /></div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-              {visibleResults.map((item, idx) => {
+              {pageResults.map((item, pageIdx) => {
+                const idx = (page - 1) * pageSize + pageIdx;
                 const selected = selectedIDs.includes(item.media_id);
                 const folderLabel = item.folder_rel_path || item.folder_name || "Unassigned";
                 const folderBadgeClass =
@@ -696,6 +705,7 @@ export function SemanticSearchTab({
                 );
               })}
             </div>
+            <div className="mt-3"><PaginationBar total={visibleResults.length} page={page} pageSize={pageSize} onPageChange={setPage} /></div>
           </>
         )}
       </div>

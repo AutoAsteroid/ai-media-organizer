@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Maximize2, ShieldAlert } from "lucide-react";
 import { backend, formatBytes } from "../lib/bridge";
 import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
+import { PaginationBar } from "./PaginationBar";
 import type { DuplicateGroupDTO } from "../types/api";
 
 interface Props {
@@ -34,6 +35,8 @@ export function DuplicatesTab({
   const [queue, setQueue] = useState<"needs_review" | "skipped" | "quarantined">("needs_review");
   const [selected, setSelected] = useState<string[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
   const decisionQueues = useRef(new Map<string, Promise<void>>());
   const triageInFlight = useRef(false);
   const initialKeepRuleWorkspace = useRef("");
@@ -110,6 +113,10 @@ export function DuplicatesTab({
     () => statusGroups.filter((g) => filterType === "all" || g.group_type === filterType),
     [statusGroups, filterType],
   );
+  useEffect(() => { setPage(1); }, [queue, filterType, similarityPercent]);
+  const pageCount = Math.max(1, Math.ceil(visibleGroups.length / pageSize));
+  useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
+  const pageGroups = visibleGroups.slice((page - 1) * pageSize, page * pageSize);
 
   const previewItems = useMemo<PreviewMediaItem[]>(() => {
     const items: PreviewMediaItem[] = [];
@@ -328,7 +335,9 @@ export function DuplicatesTab({
             <p className="mt-1 text-xs">Scan a workspace or lower the perceptual similarity slider to review near-duplicates.</p>
           </div>
         ) : (
-          queuedGroups.map((g) => (
+          <>
+          <PaginationBar total={queuedGroups.length} page={page} pageSize={pageSize} onPageChange={setPage} />
+          {pageGroups.map((g) => (
             <div key={g.id} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
               <div className="mb-3 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2">
@@ -423,7 +432,9 @@ export function DuplicatesTab({
                 })}
               </div>
             </div>
-          ))
+          ))}
+          <PaginationBar total={queuedGroups.length} page={page} pageSize={pageSize} onPageChange={setPage} />
+          </>
         )}
       </div>
 

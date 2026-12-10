@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { backend } from "../lib/bridge";
 import { MediaPreviewModal, type PreviewMediaItem } from "./MediaPreviewModal";
+import { PaginationBar } from "./PaginationBar";
 import type {
   BatchRenamePreview,
   FolderDTO,
@@ -67,6 +68,8 @@ export function SmartRenamerTab({
   const [error, setError] = useState("");
   const [applyMessage, setApplyMessage] = useState("");
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 100;
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const reqSeqRef = useRef(0);
@@ -94,6 +97,8 @@ export function SmartRenamerTab({
     setStagedCount(0);
     void backend().GetStagedRenameCount(workspace.id).then(setStagedCount).catch((e) => setError(String(e)));
   }, [workspace.id]);
+
+  useEffect(() => { setPage(1); }, [pattern, scope, effectiveFolderID, sortOrder, spaceReplacer]);
 
   const previewItems = useMemo<PreviewMediaItem[]>(
     () =>
@@ -215,6 +220,8 @@ export function SmartRenamerTab({
   const usesTagToken = pattern.includes("{tag}");
   const tagNeedsEmbeddingsOrModel = usesTagToken && (embeddedCount === 0 || !loadedModel);
   const renameCount = preview?.rename_count ?? 0;
+  const pageCount = Math.max(1, Math.ceil((preview?.rows.length ?? 0) / pageSize));
+  useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -428,6 +435,8 @@ export function SmartRenamerTab({
             </p>
           </div>
         ) : (
+          <>
+          <div className="mb-3"><PaginationBar total={preview.rows.length} page={page} pageSize={pageSize} onPageChange={setPage} /></div>
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
             <table className="w-full table-fixed border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
@@ -440,7 +449,8 @@ export function SmartRenamerTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {preview.rows.map((row, idx) => {
+                {preview.rows.slice((page - 1) * pageSize, page * pageSize).map((row, pageIdx) => {
+                  const idx = (page - 1) * pageSize + pageIdx;
                   const isCollision = row.collision || row.status === "collision_resolved";
                   const isMissing = row.status === "missing_source" || row.status === "error";
                   const isUnchanged = row.status === "unchanged";
@@ -556,6 +566,7 @@ export function SmartRenamerTab({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 

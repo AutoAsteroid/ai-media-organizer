@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { backend } from "../lib/bridge";
 import type { FolderDTO, TimelineClusterDTO, WorkspaceDTO } from "../types/api";
+import { PaginationBar } from "./PaginationBar";
 
 interface Props {
   workspace: WorkspaceDTO;
@@ -25,6 +26,9 @@ export function TimelineTab({ workspace, folders, onRefresh, onEnsureEmbeddings 
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [page, setPage] = useState(1);
+  const [expandedCounts, setExpandedCounts] = useState<Record<string, number>>({});
+  const pageSize = 25;
 
   const load = useCallback(async () => {
     try {
@@ -44,6 +48,10 @@ export function TimelineTab({ workspace, folders, onRefresh, onEnsureEmbeddings 
     return !search || cluster.title.toLowerCase().includes(search) || cluster.label.toLowerCase().includes(search) ||
       cluster.items.some(item => item.filename.toLowerCase().includes(search) || item.date_iso.toLowerCase().includes(search));
   }), [clusters, hideAssigned, query]);
+  useEffect(() => { setPage(1); }, [query, hideAssigned, includeResolved, gap]);
+  const pageCount = Math.max(1, Math.ceil(shown.length / pageSize));
+  useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
+  const pageClusters = shown.slice((page - 1) * pageSize, page * pageSize);
 
   const destinationFor = (clusterID: string): ClusterDestination => destinations[clusterID] ?? { folderID: "", newName: "" };
   const updateDestination = (clusterID: string, update: Partial<ClusterDestination>) => {
@@ -112,7 +120,8 @@ export function TimelineTab({ workspace, folders, onRefresh, onEnsureEmbeddings 
       </header>
       {error && <p className="rounded bg-red-950 p-3 text-sm text-red-300">{error}</p>}
 
-      {shown.map(cluster => <details key={cluster.id} open={!cluster.undated} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+      <PaginationBar total={shown.length} page={page} pageSize={pageSize} onPageChange={setPage} />
+      {pageClusters.map(cluster => <details key={cluster.id} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
         <summary className="flex cursor-pointer list-none items-center gap-3 text-sm text-slate-400">
           {editing === cluster.id ? <input
             autoFocus
@@ -139,7 +148,7 @@ export function TimelineTab({ workspace, folders, onRefresh, onEnsureEmbeddings 
               ? <span className="rounded-full bg-indigo-950 px-2.5 py-1 text-xs text-indigo-200">AI suggestion · {cluster.label}</span>
               : <button onClick={() => void ensureTimelineAI()} className="rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700">Load model and generate event labels</button>}
           </div>
-          <div className="mb-3 flex flex-wrap gap-2">{cluster.items.map(item => <button
+          <div className="mb-3 flex flex-wrap gap-2">{cluster.items.slice(0, expandedCounts[cluster.id] ?? 48).map(item => <button
             key={item.media_id}
             onClick={() => toggle(cluster, item.media_id)}
             title={`${item.filename}${item.assigned ? " · Assigned" : ""}`}
@@ -149,6 +158,7 @@ export function TimelineTab({ workspace, folders, onRefresh, onEnsureEmbeddings 
             <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[9px] uppercase">{item.assigned ? (item.source || "assigned") : "unassigned"}</span>
             <span className="absolute inset-x-0 bottom-0 truncate bg-black/70 px-1 text-[10px]">{item.filename}</span>
           </button>)}</div>
+          {(expandedCounts[cluster.id] ?? 48) < cluster.items.length && <button type="button" onClick={() => setExpandedCounts(current => ({ ...current, [cluster.id]: (current[cluster.id] ?? 48) + 48 }))} className="mb-3 rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800">Show more ({cluster.items.length - (expandedCounts[cluster.id] ?? 48)} remaining)</button>}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <select className="rounded bg-slate-800 p-2 text-sm" value={destinationFor(cluster.id).newName ? "__new" : destinationFor(cluster.id).folderID} onChange={event => {
@@ -169,6 +179,7 @@ export function TimelineTab({ workspace, folders, onRefresh, onEnsureEmbeddings 
         </section>
       </details>)}
       {shown.length === 0 && <p className="py-12 text-center text-sm text-slate-500">No timeline events match these filters.</p>}
+      <PaginationBar total={shown.length} page={page} pageSize={pageSize} onPageChange={setPage} />
     </div>
   </div>;
 }

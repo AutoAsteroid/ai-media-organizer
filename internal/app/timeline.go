@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,12 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
 	"github.com/rwcarlsen/goexif/exif"
 )
+
+type cachedTimelineGPS struct {
+	fingerprint string
+	latitude    *float64
+	longitude   *float64
+}
 
 var tripPrompts = []string{
 	"Golden Gate Bridge in San Francisco", "Eiffel Tower in Paris", "Statue of Liberty in New York", "Colosseum in Rome", "Taj Mahal in Agra", "Grand Canyon National Park", "Yosemite National Park", "Disneyland theme park", "Niagara Falls", "Mount Fuji in Japan",
@@ -101,12 +108,19 @@ func (s *Service) GetTimeline(workspaceID string, gapHours int, includeResolved 
 	if err != nil {
 		return nil, err
 	}
+	folders, err := s.repo.ListFolders(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	folderByID := make(map[string]db.Folder, len(folders))
+	for _, folder := range folders {
+		folderByID[folder.ID] = folder
+	}
 	assigned := map[string]bool{}
 	triaged := map[string]bool{}
 	for _, a := range assigns {
 		if a.FolderID != nil {
-			f, e := s.repo.GetFolder(ctx, *a.FolderID)
-			if e == nil {
+			if f, ok := folderByID[*a.FolderID]; ok {
 				if !f.IsSystem {
 					assigned[a.MediaID] = true
 				}
@@ -146,7 +160,7 @@ func (s *Service) GetTimeline(workspaceID string, gapHours int, includeResolved 
 		x.Width = w
 		x.Height = h
 		x.DateISO = d
-		lat, lon := readTimelineGPS(it.SourcePath)
+		lat, lon := s.timelineGPS(it.ID, it.SourcePath)
 		groups = append(groups, TimelineItemDTO{OrganizerItemDTO: x, Assigned: assigned[it.ID], ReliableDate: reliable, Triaged: isTriaged, Latitude: lat, Longitude: lon})
 	}
 	groups = filterTimelineItems(groups, includeResolved)
@@ -230,6 +244,27 @@ func (s *Service) GetTimeline(workspaceID string, gapHours int, includeResolved 
 		out = append(out, TimelineClusterDTO{ID: clusterID, Title: title, StartISO: start.Format(time.RFC3339), EndISO: end.Format(time.RFC3339), Undated: !dated, Items: part, Label: label, Confidence: confidence, LabelAvailable: labelAvailable, Place: place})
 	}
 	return out, nil
+}
+
+func (s *Service) timelineGPS(itemID, path string) (*float64, *float64) {
+	fingerprint := filepath.Clean(path) + "|missing"
+	if info, err := os.Stat(path); err == nil {
+		fingerprint = fmt.Sprintf("%s|%d:%d", filepath.Clean(path), info.Size(), info.ModTime().UnixNano())
+	}
+	s.rankingMu.Lock()
+	if cached, ok := s.timelineGPSCache[itemID]; ok && cached.fingerprint == fingerprint {
+		s.rankingMu.Unlock()
+		return cached.latitude, cached.longitude
+	}
+	s.rankingMu.Unlock()
+	lat, lon := readTimelineGPS(path)
+	s.rankingMu.Lock()
+	if s.timelineGPSCache == nil {
+		s.timelineGPSCache = make(map[string]cachedTimelineGPS)
+	}
+	s.timelineGPSCache[itemID] = cachedTimelineGPS{fingerprint: fingerprint, latitude: lat, longitude: lon}
+	s.rankingMu.Unlock()
+	return lat, lon
 }
 
 func matchTimelineLabel(centroid []float32, prompts []string, vectors [][]float32) (string, float64) {

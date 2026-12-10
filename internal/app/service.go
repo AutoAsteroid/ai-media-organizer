@@ -47,6 +47,7 @@ type Service struct {
 	ffmpegDownloadMu   sync.Mutex
 	rankingMu          sync.Mutex
 	visualQualityCache map[string]cachedVisualQuality
+	timelineGPSCache   map[string]cachedTimelineGPS
 	embedder           ai.Embedder
 	modelManager       ai.ModelManager
 	clusterLabeler     ai.ClusterLabeler
