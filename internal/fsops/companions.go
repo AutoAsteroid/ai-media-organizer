@@ -5,6 +5,7 @@ package fsops
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -18,10 +19,75 @@ type CompanionFile struct {
 	AppendMode bool   // True if named <parent.ext><compExt> instead of <stem><compExt>
 }
 
-// FindCompanions locates companion sidecar files (such as .xmp or .aae) in the
-// same directory as mediaSrcPath sharing its basename (e.g. IMG_001.xmp) or
-// full filename prefix (e.g. IMG_001.JPG.xmp).
-func FindCompanions(mediaSrcPath string, companionExts []string) []CompanionFile {
+type companionEntry struct {
+	name string
+	ext  string
+}
+
+// companionIndex caches one directory read and indexes companion candidates by
+// canonicalized filename stem for the lifetime of a plan or execution.
+type companionIndex struct {
+	readDir func(string) ([]os.DirEntry, error)
+	dirs    map[string]map[string][]companionEntry
+}
+
+func newCompanionIndex() *companionIndex {
+	return &companionIndex{readDir: os.ReadDir, dirs: make(map[string]map[string][]companionEntry)}
+}
+
+func (c *companionIndex) FindCompanions(mediaSrcPath string, companionExts []string) []CompanionFile {
+	if c == nil {
+		return FindCompanions(mediaSrcPath, companionExts)
+	}
+	wantExts := companionExtensionSet(companionExts)
+	dir := filepath.Dir(mediaSrcPath)
+	dirKey := canonicalPathKey(dir)
+	byStem, ok := c.dirs[dirKey]
+	if !ok {
+		byStem = make(map[string][]companionEntry)
+		entries, err := c.readDir(dir)
+		if err != nil {
+			c.dirs[dirKey] = byStem
+			return nil
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			ext := filepath.Ext(name)
+			stem := strings.TrimSuffix(name, ext)
+			key := strings.ToLower(stem)
+			byStem[key] = append(byStem[key], companionEntry{name: name, ext: ext})
+		}
+		c.dirs[dirKey] = byStem
+	}
+	base := filepath.Base(mediaSrcPath)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	candidates := append([]companionEntry(nil), byStem[strings.ToLower(stem)]...)
+	if !strings.EqualFold(stem, base) {
+		candidates = append(candidates, byStem[strings.ToLower(base)]...)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].name < candidates[j].name })
+	out := make([]CompanionFile, 0, len(candidates))
+	for _, entry := range candidates {
+		if strings.EqualFold(entry.name, base) {
+			continue
+		}
+		if _, ok := wantExts[strings.ToLower(entry.ext)]; !ok {
+			continue
+		}
+		entryStem := strings.TrimSuffix(entry.name, entry.ext)
+		if strings.EqualFold(entryStem, stem) {
+			out = append(out, CompanionFile{SrcPath: filepath.Join(dir, entry.name), Ext: entry.ext})
+		} else if strings.EqualFold(entryStem, base) {
+			out = append(out, CompanionFile{SrcPath: filepath.Join(dir, entry.name), Ext: entry.ext, AppendMode: true})
+		}
+	}
+	return out
+}
+
+func companionExtensionSet(companionExts []string) map[string]struct{} {
 	if len(companionExts) == 0 {
 		companionExts = DefaultCompanionExtensions
 	}
@@ -35,6 +101,14 @@ func FindCompanions(mediaSrcPath string, companionExts []string) []CompanionFile
 			wantExts[norm] = struct{}{}
 		}
 	}
+	return wantExts
+}
+
+// FindCompanions locates companion sidecar files (such as .xmp or .aae) in the
+// same directory as mediaSrcPath sharing its basename (e.g. IMG_001.xmp) or
+// full filename prefix (e.g. IMG_001.JPG.xmp).
+func FindCompanions(mediaSrcPath string, companionExts []string) []CompanionFile {
+	wantExts := companionExtensionSet(companionExts)
 
 	dir := filepath.Dir(mediaSrcPath)
 	base := filepath.Base(mediaSrcPath)
@@ -51,6 +125,9 @@ func FindCompanions(mediaSrcPath string, companionExts []string) []CompanionFile
 			continue
 		}
 		name := entry.Name()
+		if strings.EqualFold(name, base) {
+			continue
+		}
 		ext := filepath.Ext(name)
 		if _, ok := wantExts[strings.ToLower(ext)]; !ok {
 			continue

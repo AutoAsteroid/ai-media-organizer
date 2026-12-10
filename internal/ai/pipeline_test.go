@@ -2,6 +2,7 @@ package ai_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -26,12 +27,104 @@ func (f *fakeEmbedder) EmbedImages(ctx context.Context, paths []string) (ai.Embe
 	vecs := make([][]float32, len(paths))
 	for i, p := range paths {
 		vecs[i] = f.vecByPath[p]
+		if len(vecs[i]) == 0 {
+			vecs[i] = []float32{1, 0, 0}
+		}
 	}
 	return ai.EmbeddingBatchResult{
 		ModelID: "ViT-B-32",
 		Dim:     3,
 		Vectors: vecs,
 	}, nil
+}
+
+func TestEmbedWorkspaceMediaUsesBoundedChunksAndPersistsEachChunk(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("Chunked AI", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := make([]db.MediaItem, 130)
+	for i := range items {
+		name := fmt.Sprintf("image-%03d.jpg", i)
+		items[i] = db.MediaItem{ID: fmt.Sprintf("img-%03d", i), WorkspaceID: ws.ID, SourcePath: "/src/" + name, Filename: name, Extension: ".jpg", MediaType: db.MediaTypeImage, Status: db.MediaStatusActive}
+	}
+	if err := r.UpsertMediaItems(ctx, items); err != nil {
+		t.Fatal(err)
+	}
+	emb := &fakeEmbedder{vecByPath: make(map[string][]float32)}
+	var progress []ai.EmbedProgress
+	sum, err := ai.EmbedWorkspaceMedia(ctx, r, emb, ws.ID, nil, ai.EmbedOptions{
+		ModelID:    "ViT-B-32",
+		ProgressFn: func(p ai.EmbedProgress) { progress = append(progress, p) },
+	})
+	if err != nil {
+		t.Fatalf("EmbedWorkspaceMedia: %v", err)
+	}
+	if len(emb.imageInputs) != 3 || len(emb.imageInputs[0]) != 64 || len(emb.imageInputs[1]) != 64 || len(emb.imageInputs[2]) != 2 {
+		t.Fatalf("expected image requests of 64, 64, and 2 paths; got sizes %v", func() []int {
+			out := make([]int, len(emb.imageInputs))
+			for i, batch := range emb.imageInputs {
+				out[i] = len(batch)
+			}
+			return out
+		}())
+	}
+	if sum.EmbeddedCount != len(items) {
+		t.Fatalf("expected %d embeddings, got %+v", len(items), sum)
+	}
+	stored, err := r.ListWorkspaceEmbeddings(ctx, ws.ID)
+	if err != nil || len(stored) != len(items) {
+		t.Fatalf("expected all chunk results persisted, got %d err=%v", len(stored), err)
+	}
+	if len(progress) < 4 || progress[len(progress)-1].Processed != len(items) {
+		t.Fatalf("expected progress updates including completion, got %+v", progress)
+	}
+}
+
+func TestEmbedWorkspaceMediaCancellationKeepsCompletedChunks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	ws, err := r.CreateWorkspace(context.Background(), repo.DefaultWorkspace("Cancel AI", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := make([]db.MediaItem, 70)
+	for i := range items {
+		name := fmt.Sprintf("image-%03d.jpg", i)
+		items[i] = db.MediaItem{ID: fmt.Sprintf("cancel-%03d", i), WorkspaceID: ws.ID, SourcePath: "/src/" + name, Filename: name, Extension: ".jpg", MediaType: db.MediaTypeImage, Status: db.MediaStatusActive}
+	}
+	if err := r.UpsertMediaItems(context.Background(), items); err != nil {
+		t.Fatal(err)
+	}
+	emb := &fakeEmbedder{vecByPath: make(map[string][]float32)}
+	sum, err := ai.EmbedWorkspaceMedia(ctx, r, emb, ws.ID, nil, ai.EmbedOptions{
+		ModelID: "ViT-B-32",
+		ProgressFn: func(p ai.EmbedProgress) {
+			if p.Processed == 64 {
+				cancel()
+			}
+		},
+	})
+	if err == nil || ctx.Err() == nil {
+		t.Fatalf("expected cancellation error, got summary=%+v err=%v", sum, err)
+	}
+	stored, listErr := r.ListWorkspaceEmbeddings(context.Background(), ws.ID)
+	if listErr != nil || len(stored) != 64 || sum.EmbeddedCount != 64 {
+		t.Fatalf("expected completed first chunk to remain persisted (64), summary=%+v stored=%d err=%v", sum, len(stored), listErr)
+	}
 }
 
 func (f *fakeEmbedder) EmbedTexts(ctx context.Context, texts []string) ([][]float32, error) {

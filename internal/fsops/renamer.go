@@ -449,6 +449,7 @@ func buildRenamePlan(
 	if len(compExts) == 0 {
 		compExts = DefaultCompanionExtensions
 	}
+	companionDirs := newCompanionIndex()
 
 	isDest := false
 	allItems, err := r.ListMediaItems(ctx, db.MediaFilter{
@@ -620,9 +621,9 @@ func buildRenamePlan(
 			continue
 		}
 
-		companions := FindCompanions(it.SourcePath, compExts)
-		row.CompanionCount = len(companions)
-		for _, c := range companions {
+		itemCompanions := companionDirs.FindCompanions(it.SourcePath, compExts)
+		row.CompanionCount = len(itemCompanions)
+		for _, c := range itemCompanions {
 			row.CompanionExts = append(row.CompanionExts, strings.ToLower(c.Ext))
 		}
 
@@ -630,7 +631,7 @@ func buildRenamePlan(
 			row.Status = "unchanged"
 			row.StatusNote = "Filename unchanged"
 			reserved[canonicalPathKey(it.SourcePath)] = struct{}{}
-			for _, comp := range companions {
+			for _, comp := range itemCompanions {
 				reserved[canonicalPathKey(comp.SrcPath)] = struct{}{}
 			}
 			drafts = append(drafts, draftEntry{
@@ -641,13 +642,13 @@ func buildRenamePlan(
 				dir:        dir,
 				rawDst:     rawDst,
 				exactSame:  true,
-				companions: companions,
+				companions: itemCompanions,
 			})
 			continue
 		}
 
 		vacatingSources[canonicalPathKey(it.SourcePath)] = struct{}{}
-		for _, comp := range companions {
+		for _, comp := range itemCompanions {
 			vacatingSources[canonicalPathKey(comp.SrcPath)] = struct{}{}
 		}
 		drafts = append(drafts, draftEntry{
@@ -657,7 +658,7 @@ func buildRenamePlan(
 			ext:        ext,
 			dir:        dir,
 			rawDst:     rawDst,
-			companions: companions,
+			companions: itemCompanions,
 		})
 	}
 

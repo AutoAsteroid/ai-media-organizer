@@ -136,6 +136,7 @@ func PlanApply(
 	if len(compExts) == 0 {
 		compExts = DefaultCompanionExtensions
 	}
+	companions := newCompanionIndex()
 
 	folders, err := r.ListFolders(ctx, ws.ID)
 	if err != nil {
@@ -245,7 +246,7 @@ func PlanApply(
 			continue
 		}
 		applySources[canonicalPathKey(applySource)] = struct{}{}
-		for _, comp := range FindCompanions(applySource, compExts) {
+		for _, comp := range companions.FindCompanions(applySource, compExts) {
 			applySources[canonicalPathKey(comp.SrcPath)] = struct{}{}
 		}
 	}
@@ -352,7 +353,7 @@ func PlanApply(
 		// In Copy mode, skip items (and companions) whose exact content already exists
 		// at the target destination path instead of creating duplicate "(1)" copies.
 		if opType == db.OpCopy {
-			if synced, keys := isAlreadySyncedCopyTarget(it, rawDst, compExts, reserved); synced {
+			if synced, keys := isAlreadySyncedCopyTarget(it, rawDst, compExts, reserved, companions); synced {
 				for _, k := range keys {
 					reserved[k] = struct{}{}
 				}
@@ -416,7 +417,7 @@ func PlanApply(
 			op.CollidedFromPath = rawDst
 		}
 
-		for _, comp := range FindCompanions(applySource, compExts) {
+		for _, comp := range companions.FindCompanions(applySource, compExts) {
 			rawCompDst := companionDstPath(resolvedDst, comp)
 			if canonicalPathKey(comp.SrcPath) == canonicalPathKey(rawCompDst) {
 				reserved[canonicalPathKey(rawCompDst)] = struct{}{}
@@ -488,6 +489,7 @@ func PlanQuarantine(
 	if len(companionExts) == 0 {
 		companionExts = DefaultCompanionExtensions
 	}
+	companions := newCompanionIndex()
 
 	quarantineDir := filepath.Join(absDest, "Quarantined")
 	plan := QuarantinePlan{
@@ -537,7 +539,7 @@ func PlanQuarantine(
 			op.CollidedFromPath = rawDst
 		}
 
-		for _, comp := range FindCompanions(it.SourcePath, companionExts) {
+		for _, comp := range companions.FindCompanions(it.SourcePath, companionExts) {
 			rawCompDst := companionDstPath(resolvedDst, comp)
 			resCompDst, compCollided := resolveUniquePath(rawCompDst, reserved)
 			pc := PlannedCompanion{
@@ -643,6 +645,7 @@ func isAlreadySyncedCopyTarget(
 	rawDst string,
 	compExts []string,
 	reserved map[string]struct{},
+	companionIndex *companionIndex,
 ) (bool, []string) {
 	if it.XXHash64 == "" {
 		return false, nil
@@ -651,7 +654,7 @@ func isAlreadySyncedCopyTarget(
 	base := filepath.Base(rawDst)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	companions := FindCompanions(it.SourcePath, compExts)
+	companions := companionIndex.FindCompanions(it.SourcePath, compExts)
 
 	// Walk primary and prior auto-renamed slots so a re-plan recognizes files
 	// copied after a collision instead of creating another copy.

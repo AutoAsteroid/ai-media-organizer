@@ -397,28 +397,31 @@ class ModelBackend:
         import torch  # type: ignore
         from PIL import Image  # type: ignore
 
-        tensors = []
-        valid_indices = []
         failed = []
-
-        for idx, p in enumerate(paths):
-            try:
-                with Image.open(p) as im:
-                    rgb = im.convert("RGB")
-                    tensors.append(self.preprocess(rgb))
-                    valid_indices.append(idx)
-            except Exception as exc:
-                failed.append({"path": p, "error": str(exc)})
-
         vectors: List[Optional[List[float]]] = [None] * len(paths)
-        if tensors:
-            batch = torch.stack(tensors).to(self.device)
-            with torch.no_grad():
-                feats = self.model.encode_image(batch)
-                feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-12)
-                arr = feats.cpu().numpy().astype("float32")
-            for pos, orig_idx in enumerate(valid_indices):
-                vectors[orig_idx] = arr[pos].tolist()
+        microbatch_size = 32
+        for start in range(0, len(paths), microbatch_size):
+            tensors = []
+            valid_indices = []
+            end = min(start + microbatch_size, len(paths))
+            for idx in range(start, end):
+                p = paths[idx]
+                try:
+                    with Image.open(p) as im:
+                        rgb = im.convert("RGB")
+                        tensors.append(self.preprocess(rgb))
+                        valid_indices.append(idx)
+                except Exception as exc:
+                    failed.append({"path": p, "error": str(exc)})
+
+            if tensors:
+                batch = torch.stack(tensors).to(self.device)
+                with torch.no_grad():
+                    feats = self.model.encode_image(batch)
+                    feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+                    arr = feats.cpu().numpy().astype("float32")
+                for pos, orig_idx in enumerate(valid_indices):
+                    vectors[orig_idx] = arr[pos].tolist()
 
         return {
             "model_id": self.loaded_model_id,

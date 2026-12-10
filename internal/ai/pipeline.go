@@ -22,9 +22,12 @@ type EmbedProgress struct {
 type EmbedOptions struct {
 	ModelID             string
 	PersistBatchSize    int
+	ImageBatchSize      int  // Maximum image paths sent in one sidecar request; defaults to 64.
 	UseThumbnailsForAll bool // Prefer cached JPEG thumbnails over original files for faster I/O
 	ProgressFn          func(EmbedProgress)
 }
+
+const defaultImageBatchSize = 64
 
 // EmbedSummary summarizes a completed EmbedWorkspaceMedia run.
 type EmbedSummary struct {
@@ -148,9 +151,12 @@ func EmbedWorkspaceMedia(
 	}
 
 	var (
-		summary       EmbedSummary
-		imagePaths    []string
-		singleItems   []struct{ item db.MediaItem; pathIdx int }
+		summary     EmbedSummary
+		imagePaths  []string
+		singleItems []struct {
+			item    db.MediaItem
+			pathIdx int
+		}
 		pendingVideos []pendingVideo
 	)
 
@@ -206,84 +212,138 @@ func EmbedWorkspaceMedia(
 		opts.ProgressFn(EmbedProgress{Processed: 0, Total: totalMedia, Current: "Embedding media..."})
 	}
 
-	var batchRes EmbeddingBatchResult
-	if progressEmbedder, ok := embedder.(interface {
-		EmbedImagesWithProgress(context.Context, []string, func(processed, total int)) (EmbeddingBatchResult, error)
-	}); ok {
-		batchRes, err = progressEmbedder.EmbedImagesWithProgress(ctx, imagePaths, func(processedPaths, totalPaths int) {
-			if opts.ProgressFn == nil || totalPaths == 0 {
-				return
-			}
-			processedMedia := processedPaths * totalMedia / totalPaths
-			// Keep the final completion event for after all results are persisted.
-			if processedMedia >= totalMedia {
-				processedMedia = totalMedia - 1
-			}
-			opts.ProgressFn(EmbedProgress{Processed: processedMedia, Total: totalMedia, Current: "Embedding media..."})
-		})
-	} else {
-		batchRes, err = embedder.EmbedImages(ctx, imagePaths)
+	imageBatchSize := opts.ImageBatchSize
+	if imageBatchSize <= 0 {
+		imageBatchSize = defaultImageBatchSize
 	}
-	if err != nil {
-		return summary, err
+	// Map the flat image-path stream back to media items, allowing a video's
+	// keyframes to span batches without retaining the whole embedding response.
+	singleByPath := make([]int, len(imagePaths))
+	for i := range singleByPath {
+		singleByPath[i] = -1
 	}
-	summary.Errors = append(summary.Errors, batchRes.Failed...)
-	summary.FailedCount = len(batchRes.Failed)
-
+	videoByPath := make([]int, len(imagePaths))
+	for i := range videoByPath {
+		videoByPath[i] = -1
+	}
+	videoLastPath := make([]int, len(pendingVideos))
+	videosEndingAtPath := make(map[int][]int, len(pendingVideos))
+	for i := range pendingVideos {
+		videoLastPath[i] = -1
+	}
+	for i, si := range singleItems {
+		singleByPath[si.pathIdx] = i
+	}
+	for i, pv := range pendingVideos {
+		for _, pathIdx := range pv.frameIdxs {
+			videoByPath[pathIdx] = i
+			if pathIdx > videoLastPath[i] {
+				videoLastPath[i] = pathIdx
+			}
+		}
+		if videoLastPath[i] >= 0 {
+			videosEndingAtPath[videoLastPath[i]] = append(videosEndingAtPath[videoLastPath[i]], i)
+		}
+	}
+	videoSums := make([][]float32, len(pendingVideos))
+	videoCounts := make([]int, len(pendingVideos))
 	modelName := opts.ModelID
-	if modelName == "" {
-		modelName = batchRes.ModelID
-	}
-
-	now := time.Now().UTC()
-	var toPersist []db.MediaEmbedding
-
-	for _, si := range singleItems {
-		vec := batchRes.Vectors[si.pathIdx]
-		if len(vec) == 0 {
-			continue
+	completedMedia := 0
+	progressEmbedder, supportsProgress := embedder.(interface {
+		EmbedImagesWithProgress(context.Context, []string, func(processed, total int)) (EmbeddingBatchResult, error)
+	})
+	for start := 0; start < len(imagePaths); start += imageBatchSize {
+		if err := ctx.Err(); err != nil {
+			return summary, err
 		}
-		normed := NormalizeL2(vec)
-		toPersist = append(toPersist, db.MediaEmbedding{
-			MediaID:   si.item.ID,
-			ModelName: modelName,
-			Dim:       len(normed),
-			Vector:    normed,
-			CreatedAt: now,
-		})
-	}
-
-	for _, pv := range pendingVideos {
-		var frameVecs [][]float32
-		for _, idx := range pv.frameIdxs {
-			if idx < len(batchRes.Vectors) && len(batchRes.Vectors[idx]) > 0 {
-				frameVecs = append(frameVecs, batchRes.Vectors[idx])
+		end := start + imageBatchSize
+		if end > len(imagePaths) {
+			end = len(imagePaths)
+		}
+		var batchRes EmbeddingBatchResult
+		if supportsProgress {
+			batchRes, err = progressEmbedder.EmbedImagesWithProgress(ctx, imagePaths[start:end], func(processed, total int) {
+				if opts.ProgressFn == nil || len(imagePaths) == 0 {
+					return
+				}
+				pathDone := start + processed
+				mediaDone := pathDone * totalMedia / len(imagePaths)
+				if mediaDone >= totalMedia {
+					mediaDone = totalMedia - 1
+				}
+				opts.ProgressFn(EmbedProgress{Processed: mediaDone, Total: totalMedia, Current: "Embedding media..."})
+			})
+		} else {
+			batchRes, err = embedder.EmbedImages(ctx, imagePaths[start:end])
+		}
+		if err != nil {
+			return summary, err
+		}
+		summary.Errors = append(summary.Errors, batchRes.Failed...)
+		summary.FailedCount += len(batchRes.Failed)
+		if modelName == "" {
+			modelName = batchRes.ModelID
+		}
+		now := time.Now().UTC()
+		toPersist := make([]db.MediaEmbedding, 0, end-start)
+		for globalIdx := start; globalIdx < end; globalIdx++ {
+			localIdx := globalIdx - start
+			if si := singleByPath[globalIdx]; si >= 0 {
+				completedMedia++
+				if localIdx < len(batchRes.Vectors) && len(batchRes.Vectors[localIdx]) > 0 {
+					normed := NormalizeL2(batchRes.Vectors[localIdx])
+					toPersist = append(toPersist, db.MediaEmbedding{MediaID: singleItems[si].item.ID, ModelName: modelName, Dim: len(normed), Vector: normed, CreatedAt: now})
+				}
+				continue
+			}
+			if vi := videoByPath[globalIdx]; vi >= 0 {
+				if localIdx >= len(batchRes.Vectors) || len(batchRes.Vectors[localIdx]) == 0 {
+					continue
+				}
+				vec := batchRes.Vectors[localIdx]
+				if len(videoSums[vi]) == 0 {
+					videoSums[vi] = make([]float32, len(vec))
+				}
+				if len(videoSums[vi]) == len(vec) {
+					for j, v := range vec {
+						videoSums[vi][j] += v
+					}
+					videoCounts[vi]++
+				}
 			}
 		}
-		if len(frameVecs) == 0 {
-			continue
+		for lastIdx := start; lastIdx < end; lastIdx++ {
+			for _, vi := range videosEndingAtPath[lastIdx] {
+				if videoCounts[vi] > 0 {
+					mean := videoSums[vi]
+					for j := range mean {
+						mean[j] /= float32(videoCounts[vi])
+					}
+					avg := NormalizeL2(mean)
+					toPersist = append(toPersist, db.MediaEmbedding{MediaID: pendingVideos[vi].item.ID, ModelName: modelName, Dim: len(avg), Vector: avg, CreatedAt: now})
+				}
+				completedMedia++
+				videoSums[vi] = nil
+			}
 		}
-		avg := AverageVectors(frameVecs)
-		toPersist = append(toPersist, db.MediaEmbedding{
-			MediaID:   pv.item.ID,
-			ModelName: modelName,
-			Dim:       len(avg),
-			Vector:    avg,
-			CreatedAt: now,
-		})
+		for persistStart := 0; persistStart < len(toPersist); persistStart += opts.PersistBatchSize {
+			persistEnd := persistStart + opts.PersistBatchSize
+			if persistEnd > len(toPersist) {
+				persistEnd = len(toPersist)
+			}
+			if err := r.UpsertMediaEmbeddings(ctx, toPersist[persistStart:persistEnd]); err != nil {
+				return summary, fmt.Errorf("ai: persist embeddings: %w", err)
+			}
+		}
+		summary.EmbeddedCount += len(toPersist)
+		if opts.ProgressFn != nil {
+			done := completedMedia
+			if done > totalMedia {
+				done = totalMedia
+			}
+			opts.ProgressFn(EmbedProgress{Processed: done, Total: totalMedia, Current: "Embedding media..."})
+		}
 	}
-
-	for start := 0; start < len(toPersist); start += opts.PersistBatchSize {
-		end := start + opts.PersistBatchSize
-		if end > len(toPersist) {
-			end = len(toPersist)
-		}
-		if err := r.UpsertMediaEmbeddings(ctx, toPersist[start:end]); err != nil {
-			return summary, fmt.Errorf("ai: persist embeddings: %w", err)
-		}
-	}
-
-	summary.EmbeddedCount = len(toPersist)
 	if opts.ProgressFn != nil {
 		opts.ProgressFn(EmbedProgress{Processed: totalMedia, Total: totalMedia, Current: "Done"})
 	}

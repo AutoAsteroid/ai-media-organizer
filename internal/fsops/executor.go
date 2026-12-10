@@ -125,6 +125,7 @@ func executePlannedOps(
 		}
 	}
 	reserved := make(map[string]struct{}, len(ops)*2)
+	companions := newCompanionIndex()
 	for i := range ops {
 		op := &ops[i]
 		previousDst := op.DstPath
@@ -139,7 +140,7 @@ func executePlannedOps(
 		} else if !collided {
 			op.CollidedFromPath = ""
 		}
-		sourceCompanions := FindCompanions(op.SrcPath, nil)
+		sourceCompanions := companions.FindCompanions(op.SrcPath, nil)
 		for j := range op.Companions {
 			comp := &op.Companions[j]
 			rawComp := comp.DstPath
