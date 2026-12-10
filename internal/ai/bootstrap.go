@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AutoAsteroid/ai-media-organizer/internal/procutil"
 	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
@@ -69,7 +70,9 @@ func DetectNvidiaGPU() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "-L").Output()
+	cmd := exec.CommandContext(ctx, bin, "-L")
+	procutil.ConfigureNoWindow(cmd)
+	out, err := cmd.Output()
 	return err == nil && strings.Contains(string(out), "GPU")
 }
 
@@ -79,6 +82,7 @@ func DetectNvidiaGPU() bool {
 func CheckCUDAKernel(ctx context.Context, pythonPath string) error {
 	cmd := exec.CommandContext(ctx, pythonPath, "-B", "-c",
 		"import torch; assert torch.cuda.is_available(); (torch.zeros(4, device='cuda') + 1).sum().item()")
+	procutil.ConfigureNoWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("cuda kernel check failed: %v (%s)", err, strings.TrimSpace(string(out)))

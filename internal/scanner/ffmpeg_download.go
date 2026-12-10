@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -181,7 +180,7 @@ func DownloadFFmpeg(ctx context.Context, progressFn func(FFmpegDownloadProgress)
 	if progressFn != nil {
 		progressFn(FFmpegDownloadProgress{Phase: "verifying", DownloadedBytes: downloaded, TotalBytes: downloaded, Percent: 100, Message: "Verifying FFmpeg executable..."})
 	}
-	if _, err := exec.CommandContext(ctx, tmpPath, "-version").CombinedOutput(); err != nil {
+	if _, err := commandCombinedOutput(ctx, tmpPath, "-version"); err != nil {
 		return fmt.Errorf("downloaded FFmpeg failed its version check: %w", err)
 	}
 

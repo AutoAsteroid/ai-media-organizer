@@ -39,7 +39,7 @@ func CheckFFmpeg(ffmpegOverride, ffprobeOverride string) FFmpegStatus {
 	var err error
 	if ffmpegBin == "" {
 		if local := LocalFFmpegPath(); isFileCandidate(local) {
-			out, err = exec.Command(local, "-version").CombinedOutput()
+			out, err = commandCombinedOutput(context.Background(), local, "-version")
 			if err == nil {
 				ffmpegBin = local
 			}
@@ -58,7 +58,7 @@ func CheckFFmpeg(ffmpegOverride, ffprobeOverride string) FFmpegStatus {
 	}
 
 	if out == nil {
-		out, err = exec.Command(ffmpegBin, "-version").CombinedOutput()
+		out, err = commandCombinedOutput(context.Background(), ffmpegBin, "-version")
 	}
 	if err != nil {
 		return FFmpegStatus{
@@ -124,7 +124,7 @@ func ExtractVideoKeyframes(
 			status.FFmpegPath = found
 		}
 		if status.FFmpegPath != "" {
-			if _, err := exec.CommandContext(ctx, status.FFmpegPath, "-version").CombinedOutput(); err == nil {
+			if _, err := commandCombinedOutput(ctx, status.FFmpegPath, "-version"); err == nil {
 				status.Available = true
 			} else {
 				status.Error = fmt.Sprintf("ffmpeg failed health check: %v", err)
@@ -182,7 +182,7 @@ func ExtractVideoKeyframes(
 			"-q:v", "3",
 			"-y", kfPath,
 		}
-		if out, err := exec.CommandContext(ctx, status.FFmpegPath, args...).CombinedOutput(); err != nil {
+		if out, err := commandCombinedOutput(ctx, status.FFmpegPath, args...); err != nil {
 			// Fallback to frame 0 if seeking near EOF fails on short clips.
 			fallbackArgs := []string{
 				"-hide_banner", "-loglevel", "error",
@@ -191,7 +191,7 @@ func ExtractVideoKeyframes(
 				"-q:v", "3",
 				"-y", kfPath,
 			}
-			if out2, err2 := exec.CommandContext(ctx, status.FFmpegPath, fallbackArgs...).CombinedOutput(); err2 != nil {
+			if out2, err2 := commandCombinedOutput(ctx, status.FFmpegPath, fallbackArgs...); err2 != nil {
 				return meta, fmt.Errorf("scanner: ffmpeg keyframe %d for %q failed: %v (%s / %s)",
 					i, videoPath, err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
 			}
@@ -218,13 +218,13 @@ func ExtractVideoKeyframes(
 
 func probeVideoInfo(ctx context.Context, status FFmpegStatus, videoPath string) (*int, *int, *int) {
 	if status.FFprobePath != "" {
-		out, err := exec.CommandContext(ctx, status.FFprobePath,
+		out, err := commandCombinedOutput(ctx, status.FFprobePath,
 			"-v", "error",
 			"-select_streams", "v:0",
 			"-show_entries", "format=duration:stream=width,height",
 			"-of", "default=noprint_wrappers=1",
 			videoPath,
-		).CombinedOutput()
+		)
 		if err == nil {
 			var durMs, w, h *int
 			for _, line := range strings.Split(string(out), "\n") {
@@ -255,7 +255,7 @@ func probeVideoInfo(ctx context.Context, status FFmpegStatus, videoPath string) 
 	}
 
 	// Fallback: parse Duration from `ffmpeg -i` stderr when ffprobe is unavailable.
-	out, _ := exec.CommandContext(ctx, status.FFmpegPath, "-hide_banner", "-i", videoPath).CombinedOutput()
+	out, _ := commandCombinedOutput(ctx, status.FFmpegPath, "-hide_banner", "-i", videoPath)
 	if m := ffmpegDurationRe.FindStringSubmatch(string(out)); len(m) == 4 {
 		hh, _ := strconv.Atoi(m[1])
 		mm, _ := strconv.Atoi(m[2])

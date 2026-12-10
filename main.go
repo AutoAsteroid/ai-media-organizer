@@ -18,6 +18,7 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/app"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/internal/procutil"
 	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
@@ -100,7 +101,9 @@ func resolveAppVersion() string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, "git", "describe", "--tags", "--abbrev=0").Output()
+	cmd := exec.CommandContext(ctx, "git", "describe", "--tags", "--abbrev=0")
+	procutil.ConfigureNoWindow(cmd)
+	output, err := cmd.Output()
 	if err == nil {
 		if version := strings.TrimSpace(string(output)); version != "" {
 			return version

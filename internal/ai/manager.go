@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AutoAsteroid/ai-media-organizer/internal/procutil"
 	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
@@ -143,6 +144,7 @@ func CheckDependencies(ctx context.Context, pythonPath, sidecarDir string, modul
 	}
 	script := fmt.Sprintf("import %s", strings.Join(modules, ", "))
 	cmd := exec.CommandContext(ctx, pythonPath, "-B", "-c", script)
+	procutil.ConfigureNoWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
@@ -231,6 +233,7 @@ func (m *SidecarManager) Start(ctx context.Context) (*HTTPClient, error) {
 		"--port", fmt.Sprintf("%d", port),
 		"--log-level", "warning",
 	)
+	procutil.ConfigureNoWindow(cmd)
 	cmd.Dir = m.cfg.SidecarDir
 	env := os.Environ()
 	if m.cfg.ModelCacheDir != "" {
