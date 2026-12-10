@@ -273,6 +273,13 @@ type SemanticSearchResultDTO struct {
 	SimilarityPct   int     `json:"similarity_pct"`
 }
 
+// SemanticSearchResponseDTO reports the safety-capped results and the full number
+// of workspace items that passed the requested minimum score.
+type SemanticSearchResponseDTO struct {
+	Results      []SemanticSearchResultDTO `json:"results"`
+	TotalMatches int                       `json:"total_matches"`
+}
+
 func clusterDraftToModel(d ClusterDraftDTO) classifier.ClusterDraft {
 	return classifier.ClusterDraft{
 		ClusterID:      d.ClusterID,

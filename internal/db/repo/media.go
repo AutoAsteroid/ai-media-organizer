@@ -378,6 +378,22 @@ func (r *Repo) ListWorkspaceEmbeddings(ctx context.Context, workspaceID string) 
 	return out, rows.Err()
 }
 
+// WorkspaceEmbeddingRevision returns a cheap revision fingerprint without decoding vectors.
+// Search caches use it to detect embedding inserts, re-embeds, and deletes.
+func (r *Repo) WorkspaceEmbeddingRevision(ctx context.Context, workspaceID string) (int, string, error) {
+	var count int
+	var latest sql.NullString
+	err := r.sql.QueryRowContext(ctx, `
+		SELECT COUNT(*), MAX(e.created_at)
+		FROM media_embeddings e
+		INNER JOIN media_items m ON m.id = e.media_id
+		WHERE m.workspace_id = ? AND m.status = 'active'`, workspaceID).Scan(&count, &latest)
+	if err != nil {
+		return 0, "", fmt.Errorf("repo: get workspace embedding revision: %w", err)
+	}
+	return count, latest.String, nil
+}
+
 func scanMediaItem(r rowScanner) (db.MediaItem, error) {
 	var it db.MediaItem
 	var mediaType, status, fileModStr, createdStr, updatedStr string

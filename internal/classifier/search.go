@@ -15,12 +15,89 @@ import (
 )
 
 const (
-	// DefaultSearchLimit caps returned matches when callers omit or pass <= 0.
-	DefaultSearchLimit = 100
+	// DefaultSearchLimit is the safety ceiling for semantic search results.
+	DefaultSearchLimit = 5000
+	// DefaultSimilarLimit keeps item-to-item similarity responses reasonably sized.
+	DefaultSimilarLimit = 300
 	// DefaultMinSearchScore hides low-relevance cosine similarity noise (< 18%).
 	DefaultMinSearchScore = 0.18
 	maxQueryVectorCache   = 512
+	// MaxCachedEmbeddingWorkspaces bounds decoded vector memory to two workspaces.
+	MaxCachedEmbeddingWorkspaces = 2
 )
+
+// EmbeddingCache retains decoded workspace vectors while a cheap SQLite revision
+// fingerprint (active count + latest created_at) remains unchanged.
+type EmbeddingCache struct {
+	mu      sync.RWMutex
+	entries map[string]embeddingCacheEntry
+	order   []string // least recently used first
+}
+
+type embeddingCacheEntry struct {
+	count  int
+	latest string
+	byID   map[string]db.MediaEmbedding
+}
+
+func NewEmbeddingCache() *EmbeddingCache {
+	return &EmbeddingCache{entries: make(map[string]embeddingCacheEntry)}
+}
+
+func (c *EmbeddingCache) workspaceEmbeddings(ctx context.Context, r *repo.Repo, workspaceID string) (map[string]db.MediaEmbedding, error) {
+	count, latest, err := r.WorkspaceEmbeddingRevision(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	key := workspaceID
+	c.mu.Lock()
+	entry, ok := c.entries[key]
+	if ok && entry.count == count && entry.latest == latest {
+		c.touchLocked(key)
+		c.mu.Unlock()
+		return entry.byID, nil
+	}
+	c.mu.Unlock()
+	embs, err := r.ListWorkspaceEmbeddings(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]db.MediaEmbedding, len(embs))
+	for _, e := range embs {
+		byID[e.MediaID] = e
+	}
+	c.mu.Lock()
+	c.entries[key] = embeddingCacheEntry{count: count, latest: latest, byID: byID}
+	c.touchLocked(key)
+	for len(c.order) > MaxCachedEmbeddingWorkspaces {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		delete(c.entries, oldest)
+	}
+	c.mu.Unlock()
+	return byID, nil
+}
+
+func (c *EmbeddingCache) touchLocked(workspaceID string) {
+	for i, id := range c.order {
+		if id == workspaceID {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
+	c.order = append(c.order, workspaceID)
+}
+
+// Len returns the number of cached workspaces.
+func (c *EmbeddingCache) Len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	n := len(c.entries)
+	c.mu.RUnlock()
+	return n
+}
 
 var defaultFallbackSuggestionTags = []string{"screenshots", "receipts", "outdoor sunset"}
 
@@ -165,8 +242,22 @@ func RankSemanticMatches(
 	minScore float64,
 	excludeMediaID string,
 ) []SearchMatch {
+	matches, _ := RankSemanticMatchesWithTotal(queryVec, targetModel, candidates, limit, minScore, excludeMediaID)
+	return matches
+}
+
+// RankSemanticMatchesWithTotal returns the capped ranked result list and the
+// number of candidates that passed minScore before applying the result limit.
+func RankSemanticMatchesWithTotal(
+	queryVec []float32,
+	targetModel string,
+	candidates []SearchCandidate,
+	limit int,
+	minScore float64,
+	excludeMediaID string,
+) ([]SearchMatch, int) {
 	if len(queryVec) == 0 {
-		return nil
+		return nil, 0
 	}
 	if limit <= 0 {
 		limit = DefaultSearchLimit
@@ -219,15 +310,26 @@ func RankSemanticMatches(
 		return matches[i].Item.ID < matches[j].Item.ID
 	})
 
+	totalMatches := len(matches)
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}
-	return matches
+	return matches, totalMatches
 }
 
 // LoadSearchCandidates loads active source items that have stored embeddings along with their
 // current virtual folder assignments for fast in-memory semantic ranking.
 func LoadSearchCandidates(ctx context.Context, r *repo.Repo, workspaceID string) ([]SearchCandidate, error) {
+	return loadSearchCandidates(ctx, r, workspaceID, nil)
+}
+
+// LoadSearchCandidatesCached uses cached decoded vectors while loading current
+// media, assignment, and folder metadata for each request.
+func LoadSearchCandidatesCached(ctx context.Context, r *repo.Repo, cache *EmbeddingCache, workspaceID string) ([]SearchCandidate, error) {
+	return loadSearchCandidates(ctx, r, workspaceID, cache)
+}
+
+func loadSearchCandidates(ctx context.Context, r *repo.Repo, workspaceID string, cache *EmbeddingCache) ([]SearchCandidate, error) {
 	isDest := false
 	items, err := r.ListMediaItems(ctx, db.MediaFilter{
 		WorkspaceID:           workspaceID,
@@ -237,13 +339,21 @@ func LoadSearchCandidates(ctx context.Context, r *repo.Repo, workspaceID string)
 	if err != nil {
 		return nil, fmt.Errorf("classifier: list searchable media: %w", err)
 	}
-	embs, err := r.ListWorkspaceEmbeddings(ctx, workspaceID)
+	var embByID map[string]db.MediaEmbedding
+	if cache != nil {
+		embByID, err = cache.workspaceEmbeddings(ctx, r, workspaceID)
+	} else {
+		var embs []db.MediaEmbedding
+		embs, err = r.ListWorkspaceEmbeddings(ctx, workspaceID)
+		if err == nil {
+			embByID = make(map[string]db.MediaEmbedding, len(embs))
+			for _, e := range embs {
+				embByID[e.MediaID] = e
+			}
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("classifier: list searchable embeddings: %w", err)
-	}
-	embByID := make(map[string]db.MediaEmbedding, len(embs))
-	for _, e := range embs {
-		embByID[e.MediaID] = e
 	}
 
 	folders, err := r.ListFolders(ctx, workspaceID)
@@ -265,7 +375,7 @@ func LoadSearchCandidates(ctx context.Context, r *repo.Repo, workspaceID string)
 		assignByMedia[a.MediaID] = a
 	}
 
-	candidates := make([]SearchCandidate, 0, len(embs))
+	candidates := make([]SearchCandidate, 0, len(embByID))
 	for _, it := range items {
 		e, ok := embByID[it.ID]
 		if !ok || len(e.Vector) == 0 {
@@ -310,32 +420,49 @@ func SearchWorkspaceByText(
 	limit int,
 	minScore float64,
 ) ([]SearchMatch, error) {
+	matches, _, err := SearchWorkspaceByTextWithTotal(ctx, r, emb, cache, nil, workspaceID, modelID, query, limit, minScore)
+	return matches, err
+}
+
+// SearchWorkspaceByTextWithTotal is SearchWorkspaceByText with reusable decoded
+// workspace embeddings and the pre-cap match count.
+func SearchWorkspaceByTextWithTotal(
+	ctx context.Context,
+	r *repo.Repo,
+	emb ai.Embedder,
+	queryCache *QueryVectorCache,
+	embeddingCache *EmbeddingCache,
+	workspaceID, modelID, query string,
+	limit int,
+	minScore float64,
+) ([]SearchMatch, int, error) {
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if emb == nil {
-		return nil, fmt.Errorf("classifier: text embedder unavailable")
+		return nil, 0, fmt.Errorf("classifier: text embedder unavailable")
 	}
 
-	qVec, ok := cache.Get(modelID, trimmed)
+	qVec, ok := queryCache.Get(modelID, trimmed)
 	if !ok {
 		vecs, err := emb.EmbedTexts(ctx, []string{trimmed})
 		if err != nil {
-			return nil, fmt.Errorf("classifier: encode search query: %w", err)
+			return nil, 0, fmt.Errorf("classifier: encode search query: %w", err)
 		}
 		if len(vecs) == 0 || len(vecs[0]) == 0 {
-			return nil, fmt.Errorf("classifier: empty query embedding returned")
+			return nil, 0, fmt.Errorf("classifier: empty query embedding returned")
 		}
 		qVec = ai.NormalizeL2(vecs[0])
-		cache.Set(modelID, trimmed, qVec)
+		queryCache.Set(modelID, trimmed, qVec)
 	}
 
-	candidates, err := LoadSearchCandidates(ctx, r, workspaceID)
+	candidates, err := loadSearchCandidates(ctx, r, workspaceID, embeddingCache)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return RankSemanticMatches(qVec, modelID, candidates, limit, minScore, ""), nil
+	matches, total := RankSemanticMatchesWithTotal(qVec, modelID, candidates, limit, minScore, "")
+	return matches, total, nil
 }
 
 // FindSimilarWorkspaceMedia ranks embedded items in workspaceID against mediaID's stored vector,
@@ -343,6 +470,30 @@ func SearchWorkspaceByText(
 func FindSimilarWorkspaceMedia(
 	ctx context.Context,
 	r *repo.Repo,
+	workspaceID, mediaID string,
+	limit int,
+	minScore float64,
+) ([]SearchMatch, error) {
+	return findSimilarWorkspaceMedia(ctx, r, nil, workspaceID, mediaID, limit, minScore)
+}
+
+// FindSimilarWorkspaceMediaCached is FindSimilarWorkspaceMedia with reusable
+// decoded workspace embedding vectors.
+func FindSimilarWorkspaceMediaCached(
+	ctx context.Context,
+	r *repo.Repo,
+	cache *EmbeddingCache,
+	workspaceID, mediaID string,
+	limit int,
+	minScore float64,
+) ([]SearchMatch, error) {
+	return findSimilarWorkspaceMedia(ctx, r, cache, workspaceID, mediaID, limit, minScore)
+}
+
+func findSimilarWorkspaceMedia(
+	ctx context.Context,
+	r *repo.Repo,
+	cache *EmbeddingCache,
 	workspaceID, mediaID string,
 	limit int,
 	minScore float64,
@@ -358,7 +509,7 @@ func FindSimilarWorkspaceMedia(
 	if err != nil {
 		return nil, fmt.Errorf("classifier: target item has no embedding yet: %w", err)
 	}
-	candidates, err := LoadSearchCandidates(ctx, r, workspaceID)
+	candidates, err := loadSearchCandidates(ctx, r, workspaceID, cache)
 	if err != nil {
 		return nil, err
 	}

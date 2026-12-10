@@ -229,6 +229,108 @@ func TestSearchWorkspaceByTextAndConcurrentQueryCache(t *testing.T) {
 	}
 }
 
+func TestRankSemanticMatchesReportsMatchesBeyond150(t *testing.T) {
+	candidates := make([]classifier.SearchCandidate, 175)
+	for i := range candidates {
+		candidates[i] = classifier.SearchCandidate{
+			Item:      db.MediaItem{ID: fmt.Sprintf("item-%03d", i), Filename: fmt.Sprintf("%03d.jpg", i)},
+			Embedding: []float32{1, 0}, ModelName: "model",
+		}
+	}
+	got, total := classifier.RankSemanticMatchesWithTotal([]float32{1, 0}, "model", candidates, 5000, 0.5, "")
+	if len(got) != 175 || total != 175 {
+		t.Fatalf("expected all 175 matches, got results=%d total=%d", len(got), total)
+	}
+	got, total = classifier.RankSemanticMatchesWithTotal([]float32{1, 0}, "model", candidates, 150, 0.5, "")
+	if len(got) != 150 || total != 175 {
+		t.Fatalf("expected capped 150 results and 175 total, got results=%d total=%d", len(got), total)
+	}
+}
+
+func TestEmbeddingCacheInvalidatesOnEmbeddingRevisionChange(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("EmbeddingCache", []string{"/src"}, "/dst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "cache-a", WorkspaceID: ws.ID, SourcePath: "/src/a.jpg", Filename: "a.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "a", FileModifiedAt: now, Status: db.MediaStatusActive},
+		{ID: "cache-b", WorkspaceID: ws.ID, SourcePath: "/src/b.jpg", Filename: "b.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: "b", FileModifiedAt: now, Status: db.MediaStatusActive},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertMediaEmbeddings(ctx, []db.MediaEmbedding{{MediaID: "cache-a", ModelName: "model", Vector: []float32{1, 0}}}); err != nil {
+		t.Fatal(err)
+	}
+	cache := classifier.NewEmbeddingCache()
+	first, err := classifier.LoadSearchCandidatesCached(ctx, r, cache, ws.ID)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("initial cached candidate load: len=%d err=%v", len(first), err)
+	}
+	if err := r.UpsertMediaEmbeddings(ctx, []db.MediaEmbedding{{MediaID: "cache-b", ModelName: "model", Vector: []float32{0, 1}, CreatedAt: now.Add(time.Second)}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := classifier.LoadSearchCandidatesCached(ctx, r, cache, ws.ID)
+	if err != nil || len(second) != 2 {
+		t.Fatalf("cache did not refresh after embedding insert: len=%d err=%v", len(second), err)
+	}
+}
+
+func TestEmbeddingCacheEvictsOldWorkspacesAndSupportsCachedFindSimilar(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	cache := classifier.NewEmbeddingCache()
+	var workspaceIDs []string
+	now := time.Now().UTC()
+	for wi := 0; wi < classifier.MaxCachedEmbeddingWorkspaces+1; wi++ {
+		ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace(fmt.Sprintf("Cache-%d", wi), []string{fmt.Sprintf("/src-%d", wi)}, fmt.Sprintf("/dst-%d", wi)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		workspaceIDs = append(workspaceIDs, ws.ID)
+		media := []db.MediaItem{
+			{ID: fmt.Sprintf("%d-anchor", wi), WorkspaceID: ws.ID, SourcePath: fmt.Sprintf("/src-%d/a.jpg", wi), Filename: "a.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: fmt.Sprintf("a%d", wi), FileModifiedAt: now, Status: db.MediaStatusActive},
+			{ID: fmt.Sprintf("%d-match", wi), WorkspaceID: ws.ID, SourcePath: fmt.Sprintf("/src-%d/b.jpg", wi), Filename: "b.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: 10, XXHash64: fmt.Sprintf("b%d", wi), FileModifiedAt: now, Status: db.MediaStatusActive},
+		}
+		if err := r.UpsertMediaItems(ctx, media); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.UpsertMediaEmbeddings(ctx, []db.MediaEmbedding{
+			{MediaID: media[0].ID, ModelName: "model", Vector: []float32{1, 0}},
+			{MediaID: media[1].ID, ModelName: "model", Vector: []float32{0.9, 0.1}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := classifier.LoadSearchCandidatesCached(ctx, r, cache, ws.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := cache.Len(); got != classifier.MaxCachedEmbeddingWorkspaces {
+		t.Fatalf("expected cache cap %d after workspace switch, got %d", classifier.MaxCachedEmbeddingWorkspaces, got)
+	}
+
+	lastWorkspaceID := workspaceIDs[len(workspaceIDs)-1]
+	got, err := classifier.FindSimilarWorkspaceMediaCached(ctx, r, cache, lastWorkspaceID, fmt.Sprintf("%d-anchor", len(workspaceIDs)-1), 10, 0)
+	if err != nil {
+		t.Fatalf("FindSimilarWorkspaceMediaCached: %v", err)
+	}
+	if len(got) != 1 || got[0].Item.ID != fmt.Sprintf("%d-match", len(workspaceIDs)-1) {
+		t.Fatalf("unexpected cached FindSimilar results: %+v", got)
+	}
+}
+
 func TestSuggestSearchQueriesAdaptive(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.OpenMemory()

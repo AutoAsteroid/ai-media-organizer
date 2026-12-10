@@ -812,11 +812,11 @@ func TestServiceSearchSemanticAndFindSimilar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SearchSemantic: %v", err)
 	}
-	if len(results) != 2 {
-		t.Fatalf("expected 2 search results from stubAI matching vectors, got %d", len(results))
+	if len(results.Results) != 2 || results.TotalMatches != 2 {
+		t.Fatalf("expected 2 search results from stubAI matching vectors, got %+v", results)
 	}
 	var assignedMatched bool
-	for _, r := range results {
+	for _, r := range results.Results {
 		if r.MediaID == view.Items[0].MediaID && r.FolderName == "Landscapes" && r.SimilarityPct == 100 {
 			assignedMatched = true
 		}

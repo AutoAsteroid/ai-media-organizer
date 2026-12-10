@@ -20,6 +20,7 @@ import type {
   SaveRuleRequest,
   ScanResult,
   SemanticSearchResultDTO,
+  SemanticSearchResponseDTO,
   SidecarStatus,
   SystemHealth,
   UndoSummary,
@@ -71,8 +72,8 @@ interface WailsServiceBinding {
   DetectOllamaNaming(): Promise<OllamaStatusDTO>;
   DiscoverCategories(workspaceID: string, req: AutoDiscoverRequest): Promise<AutoDiscoverPreviewDTO>;
   ApplyDiscoveredCategories(req: ApplyAutoDiscoverRequest): Promise<WorkspaceViewDTO>;
-  SearchSemantic(workspaceID: string, query: string, limit: number): Promise<SemanticSearchResultDTO[]>;
-  SearchSemanticWithMinScore(workspaceID: string, query: string, limit: number, minScore: number): Promise<SemanticSearchResultDTO[]>;
+  SearchSemantic(workspaceID: string, query: string, limit: number): Promise<SemanticSearchResponseDTO>;
+  SearchSemanticWithMinScore(workspaceID: string, query: string, limit: number, minScore: number): Promise<SemanticSearchResponseDTO>;
   FindSimilar(workspaceID: string, mediaID: string, limit: number): Promise<SemanticSearchResultDTO[]>;
   FindSimilarWithMinScore(workspaceID: string, mediaID: string, limit: number, minScore: number): Promise<SemanticSearchResultDTO[]>;
   GetSearchSuggestions(workspaceID: string): Promise<string[]>;

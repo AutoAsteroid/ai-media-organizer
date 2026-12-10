@@ -43,7 +43,7 @@ interface Props {
 }
 
 const DEFAULT_MIN_MATCH_PCT = 18;
-const SEARCH_LIMIT = 150;
+const SEARCH_LIMIT = 5000;
 const FALLBACK_SUGGESTIONS = ["screenshots", "receipts", "outdoor sunset"];
 
 export function SemanticSearchTab({
@@ -63,6 +63,7 @@ export function SemanticSearchTab({
   const [query, setQuery] = useState("");
   const [minMatchPct, setMinMatchPct] = useState(DEFAULT_MIN_MATCH_PCT);
   const [results, setResults] = useState<SemanticSearchResultDTO[]>([]);
+  const [totalMatches, setTotalMatches] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -183,14 +184,15 @@ export function SemanticSearchTab({
       }
 
       try {
-        const rows = await backend().SearchSemanticWithMinScore(
+        const response = await backend().SearchSemanticWithMinScore(
           workspace.id,
           trimmed,
           SEARCH_LIMIT,
           pct / 100,
         );
         if (seq !== requestSeqRef.current) return;
-        setResults(rows || []);
+        setResults(response?.results || []);
+        setTotalMatches(response?.total_matches ?? response?.results?.length ?? 0);
         setHasSearched(true);
       } catch (e) {
         if (seq !== requestSeqRef.current) return;
@@ -231,6 +233,7 @@ export function SemanticSearchTab({
         );
         if (seq !== requestSeqRef.current) return;
         setResults(rows || []);
+        setTotalMatches(rows?.length ?? 0);
         setHasSearched(true);
       } catch (e) {
         if (seq !== requestSeqRef.current) return;
@@ -585,7 +588,11 @@ export function SemanticSearchTab({
           <>
             <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
               <span>
-                Showing <strong className="text-slate-200">{visibleResults.length}</strong> match(es)
+                {activeMode === "text" && totalMatches > results.length ? (
+                  <>Showing top <strong className="text-slate-200">{results.length}</strong> of <strong className="text-slate-200">{totalMatches}</strong> matches (raise Min Match to narrow)</>
+                ) : (
+                  <>Showing <strong className="text-slate-200">{visibleResults.length}</strong> match(es)</>
+                )}
                 {activeMode === "similar" && similarTarget
                   ? ` visually similar to "${similarTarget.filename}"`
                   : submittedQuery

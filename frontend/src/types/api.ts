@@ -419,6 +419,11 @@ export interface SemanticSearchResultDTO {
   similarity_pct: number;
 }
 
+export interface SemanticSearchResponseDTO {
+  results: SemanticSearchResultDTO[];
+  total_matches: number;
+}
+
 export interface RenamePatternRequest {
   pattern: string;
   space_replacer: "_" | "-" | "keep";

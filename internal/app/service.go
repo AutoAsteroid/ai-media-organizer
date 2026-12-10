@@ -56,6 +56,7 @@ type Service struct {
 	sessions           map[string]*classifier.Session
 	videoKeyframes     map[string]map[string][]string
 	queryVecCache      *classifier.QueryVectorCache
+	searchEmbeddings   *classifier.EmbeddingCache
 }
 
 // ServiceConfig configures Service dependencies.
@@ -91,22 +92,23 @@ func NewService(cfg ServiceConfig) *Service {
 		emit = func(string, any) {}
 	}
 	s := &Service{
-		store:          cfg.Store,
-		appVersion:     "",
-		repo:           repo.New(cfg.Store),
-		thumbBaseDir:   thumbDir,
-		sidecarCfg:     scCfg,
-		sidecarMgr:     ai.NewSidecarManager(scCfg),
-		ollamaEndpoint: ollamaEp,
-		ollamaClient:   cfg.OllamaHTTPClient,
-		emit:           emit,
-		pickDir:        cfg.DirPicker,
-		embedder:       cfg.Embedder,
-		modelManager:   cfg.ModelManager,
-		clusterLabeler: cfg.ClusterLabeler,
-		sessions:       make(map[string]*classifier.Session),
-		videoKeyframes: make(map[string]map[string][]string),
-		queryVecCache:  classifier.NewQueryVectorCache(0),
+		store:            cfg.Store,
+		appVersion:       "",
+		repo:             repo.New(cfg.Store),
+		thumbBaseDir:     thumbDir,
+		sidecarCfg:       scCfg,
+		sidecarMgr:       ai.NewSidecarManager(scCfg),
+		ollamaEndpoint:   ollamaEp,
+		ollamaClient:     cfg.OllamaHTTPClient,
+		emit:             emit,
+		pickDir:          cfg.DirPicker,
+		embedder:         cfg.Embedder,
+		modelManager:     cfg.ModelManager,
+		clusterLabeler:   cfg.ClusterLabeler,
+		sessions:         make(map[string]*classifier.Session),
+		videoKeyframes:   make(map[string]map[string][]string),
+		queryVecCache:    classifier.NewQueryVectorCache(0),
+		searchEmbeddings: classifier.NewEmbeddingCache(),
 	}
 	return s
 }
@@ -1712,19 +1714,19 @@ func (s *Service) ApplyDiscoveredCategories(req ApplyAutoDiscoverRequest) (Works
 // SearchSemantic encodes query via the loaded AI text encoder (caching recent query vectors
 // safely with sync.RWMutex) and ranks embedded workspace items by cosine similarity using the
 // default minimum similarity filter to hide low-relevance noise.
-func (s *Service) SearchSemantic(workspaceID string, query string, limit int) ([]SemanticSearchResultDTO, error) {
+func (s *Service) SearchSemantic(workspaceID string, query string, limit int) (SemanticSearchResponseDTO, error) {
 	return s.SearchSemanticWithMinScore(workspaceID, query, limit, classifier.DefaultMinSearchScore)
 }
 
 // SearchSemanticWithMinScore performs text-to-media semantic search with an explicit minScore threshold.
-func (s *Service) SearchSemanticWithMinScore(workspaceID string, query string, limit int, minScore float64) ([]SemanticSearchResultDTO, error) {
+func (s *Service) SearchSemanticWithMinScore(workspaceID string, query string, limit int, minScore float64) (SemanticSearchResponseDTO, error) {
 	ws, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID)
 	if err != nil {
-		return nil, err
+		return SemanticSearchResponseDTO{}, err
 	}
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
-		return []SemanticSearchResultDTO{}, nil
+		return SemanticSearchResponseDTO{Results: []SemanticSearchResultDTO{}}, nil
 	}
 
 	s.mu.Lock()
@@ -1732,14 +1734,14 @@ func (s *Service) SearchSemanticWithMinScore(workspaceID string, query string, l
 	s.mu.Unlock()
 	if emb == nil {
 		if _, err := s.EnsureSidecarStarted(); err != nil {
-			return nil, err
+			return SemanticSearchResponseDTO{}, err
 		}
 		s.mu.Lock()
 		emb = s.embedder
 		s.mu.Unlock()
 	}
 	if emb == nil {
-		return nil, ai.ErrSidecarDepsMissing
+		return SemanticSearchResponseDTO{}, ai.ErrSidecarDepsMissing
 	}
 
 	modelID := ws.AIModel
@@ -1747,13 +1749,16 @@ func (s *Service) SearchSemanticWithMinScore(workspaceID string, query string, l
 		modelID = st.LoadedModel
 	}
 
-	matches, err := classifier.SearchWorkspaceByText(
-		s.bgCtx(), s.repo, emb, s.queryVecCache, ws.ID, modelID, trimmed, limit, minScore,
+	if limit <= 0 || limit > classifier.DefaultSearchLimit {
+		limit = classifier.DefaultSearchLimit
+	}
+	matches, total, err := classifier.SearchWorkspaceByTextWithTotal(
+		s.bgCtx(), s.repo, emb, s.queryVecCache, s.searchEmbeddings, ws.ID, modelID, trimmed, limit, minScore,
 	)
 	if err != nil {
-		return nil, err
+		return SemanticSearchResponseDTO{}, err
 	}
-	return searchMatchesToDTOs(ws.ID, matches), nil
+	return SemanticSearchResponseDTO{Results: searchMatchesToDTOs(ws.ID, matches), TotalMatches: total}, nil
 }
 
 // FindSimilar ranks embedded workspace items visually similar to mediaID using its stored
@@ -1767,7 +1772,10 @@ func (s *Service) FindSimilarWithMinScore(workspaceID string, mediaID string, li
 	if _, err := s.repo.GetWorkspace(s.bgCtx(), workspaceID); err != nil {
 		return nil, err
 	}
-	matches, err := classifier.FindSimilarWorkspaceMedia(s.bgCtx(), s.repo, workspaceID, mediaID, limit, minScore)
+	if limit <= 0 || limit > classifier.DefaultSimilarLimit {
+		limit = classifier.DefaultSimilarLimit
+	}
+	matches, err := classifier.FindSimilarWorkspaceMediaCached(s.bgCtx(), s.repo, s.searchEmbeddings, workspaceID, mediaID, limit, minScore)
 	if err != nil {
 		return nil, err
 	}
