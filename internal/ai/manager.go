@@ -35,11 +35,11 @@ type SidecarConfig struct {
 // ManagedSidecarDir returns the OS cache directory used to extract the embedded
 // sidecar and host its uv-managed .venv for standalone releases.
 func ManagedSidecarDir() string {
-	cacheBase, err := os.UserCacheDir()
-	if err != nil || cacheBase == "" {
-		cacheBase = os.TempDir()
+	configBase, err := os.UserConfigDir()
+	if err != nil || configBase == "" {
+		configBase = "."
 	}
-	return filepath.Join(cacheBase, "ai-media-organizer", "sidecar")
+	return filepath.Join(configBase, "ai-media-organizer", "sidecar")
 }
 
 // DefaultSidecarConfig returns a SidecarConfig with OS-appropriate defaults.

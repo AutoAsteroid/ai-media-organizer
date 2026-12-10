@@ -59,7 +59,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/stage
           Copy-Item build/bin/*.exe dist/stage/
-          if (Test-Path sidecar) { Copy-Item -Recurse sidecar dist/stage/sidecar }
           if (Test-Path README.md) { Copy-Item README.md dist/stage/ }
           Compress-Archive -Path dist/stage/* -DestinationPath dist/${{ matrix.artifact_name }}.zip
 
@@ -68,7 +67,6 @@ jobs:
         run: |
           mkdir -p dist/stage
           cp -R build/bin/*.app dist/stage/
-          if [ -d sidecar ]; then cp -R sidecar dist/stage/sidecar; fi
           if [ -f README.md ]; then cp README.md dist/stage/; fi
           cd dist/stage && zip -ry ../${{ matrix.artifact_name }}.zip .
 

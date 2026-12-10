@@ -15,6 +15,7 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/internal/ai"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/app"
 	"github.com/AutoAsteroid/ai-media-organizer/internal/db"
+	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
 //go:embed all:frontend/dist
@@ -33,6 +34,9 @@ func main() {
 	}
 
 	sidecarDir := resolveSidecarDir()
+	if err := sidecar.ExtractTo(sidecarDir); err != nil {
+		log.Fatalf("extract embedded sidecar: %v", err)
+	}
 	sidecarCfg := ai.DefaultSidecarConfig(sidecarDir)
 	thumbBase := app.DefaultThumbBaseDir()
 
@@ -80,10 +84,5 @@ func main() {
 }
 
 func resolveSidecarDir() string {
-	// Prefer a local dev sidecar/.venv when running inside a configured repo checkout;
-	// otherwise use the OS user cache directory where embedded files are extracted.
-	if info, err := os.Stat(filepath.Join("sidecar", ".venv")); err == nil && info.IsDir() {
-		return "sidecar"
-	}
 	return ai.ManagedSidecarDir()
 }
