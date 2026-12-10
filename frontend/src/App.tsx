@@ -71,6 +71,26 @@ export default function App() {
     setSelectedManualIDs([]);
   }, [activeWS?.id]);
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "F11") return;
+      event.preventDefault();
+      const runtime = window.runtime;
+      if (!runtime) return;
+      void runtime.WindowIsFullscreen().then((isFullscreen) => {
+        if (isFullscreen) {
+          runtime.WindowUnfullscreen();
+        } else {
+          runtime.WindowFullscreen();
+        }
+      }).catch((error) => {
+        console.error("Could not toggle fullscreen:", error);
+      });
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   const [showNewWS, setShowNewWS] = useState(false);
   const [editingWS, setEditingWS] = useState<WorkspaceDTO | null>(null);
   const [showModelModal, setShowModelModal] = useState(false);
