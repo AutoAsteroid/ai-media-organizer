@@ -40,6 +40,10 @@ type Service struct {
 	pickDir        DirPickerFn
 
 	mu                 sync.Mutex
+	updateMu           sync.Mutex
+	appVersion         string
+	updateChecked      bool
+	updateResult       UpdateCheckResult
 	ffmpegDownloadMu   sync.Mutex
 	rankingMu          sync.Mutex
 	visualQualityCache map[string]cachedVisualQuality
@@ -87,6 +91,7 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 	s := &Service{
 		store:          cfg.Store,
+		appVersion:     "dev",
 		repo:           repo.New(cfg.Store),
 		thumbBaseDir:   thumbDir,
 		sidecarCfg:     scCfg,

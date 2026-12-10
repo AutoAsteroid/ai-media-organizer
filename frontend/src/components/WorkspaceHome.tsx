@@ -12,8 +12,14 @@ import {
   X,
 } from "lucide-react";
 import type { WorkspaceDTO } from "../types/api";
+import type { UpdateCheckResult } from "../lib/bridge";
 
 interface Props {
+  updateCheck: UpdateCheckResult | null;
+  updateBusy: boolean;
+  updateStatus: string;
+  onCheckForUpdates: () => void;
+  onOpenUpdate: (url: string) => void;
   workspaces: WorkspaceDTO[];
   onOpenWorkspace: (ws: WorkspaceDTO) => void;
   onNewWorkspace: () => void;
@@ -24,6 +30,11 @@ interface Props {
 }
 
 export function WorkspaceHome({
+  updateCheck,
+  updateBusy,
+  updateStatus,
+  onCheckForUpdates,
+  onOpenUpdate,
   workspaces,
   onOpenWorkspace,
   onNewWorkspace,
@@ -37,6 +48,28 @@ export function WorkspaceHome({
   const [confirmDeleteID, setConfirmDeleteID] = useState<string | null>(null);
   const [busyID, setBusyID] = useState<string | null>(null);
   const [error, setError] = useState("");
+
+  const updateControls = (
+    <div className="flex items-center gap-2 text-[11px] text-slate-500">
+      {updateCheck?.updateAvailable && updateCheck.releaseUrl && (
+        <button
+          onClick={() => onOpenUpdate(updateCheck.releaseUrl)}
+          className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 font-medium text-indigo-300 hover:bg-indigo-500/20"
+        >
+          Update {updateCheck.latestVersion}
+        </button>
+      )}
+      {updateStatus && <span aria-live="polite">{updateStatus}</span>}
+      <span className="font-mono">{updateCheck?.appVersion || "dev"}</span>
+      <button
+        onClick={onCheckForUpdates}
+        disabled={updateBusy}
+        className="text-slate-500 hover:text-slate-300 disabled:opacity-50"
+      >
+        {updateBusy ? "Checking…" : "Check for Updates"}
+      </button>
+    </div>
+  );
 
   const startRename = (ws: WorkspaceDTO) => {
     setError("");
@@ -78,7 +111,7 @@ export function WorkspaceHome({
 
   if (workspaces.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+      <div className="relative flex h-full flex-col items-center justify-center p-8 text-center">
         <Sparkles className="mb-3 h-10 w-10 text-indigo-400" />
         <h1 className="text-xl font-semibold text-white">Welcome to Local AI Media Organizer</h1>
         <p className="mt-2 max-w-md text-sm text-slate-400">
@@ -98,12 +131,13 @@ export function WorkspaceHome({
             <Cpu className="h-4 w-4" /> Check AI Models
           </button>
         </div>
+        <div className="absolute bottom-4 right-5 rounded-md bg-slate-950/90 px-2.5 py-1 backdrop-blur-sm">{updateControls}</div>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto p-6">
+    <div className="relative h-full overflow-y-auto p-6">
       <div className="mx-auto max-w-6xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
@@ -134,7 +168,7 @@ export function WorkspaceHome({
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 pb-14 md:grid-cols-2 xl:grid-cols-3">
           {workspaces.map((ws) => {
             const isEditing = editingID === ws.id;
             const isConfirmingDelete = confirmDeleteID === ws.id;
@@ -285,6 +319,7 @@ export function WorkspaceHome({
           })}
         </div>
       </div>
+      <div className="fixed bottom-4 right-5 rounded-md bg-slate-950/90 px-2.5 py-1 backdrop-blur-sm">{updateControls}</div>
     </div>
   );
 }

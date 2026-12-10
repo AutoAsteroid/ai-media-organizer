@@ -18,6 +18,9 @@ import (
 	"github.com/AutoAsteroid/ai-media-organizer/sidecar"
 )
 
+// AppVersion is set by release builds with -ldflags. Local builds use "dev".
+var AppVersion = "dev"
+
 //go:embed all:frontend/dist
 var assets embed.FS
 
@@ -56,6 +59,7 @@ func main() {
 			})
 		},
 	})
+	svc.SetAppVersion(AppVersion)
 
 	err = wails.Run(&options.App{
 		Title:     "Local AI Media Organizer",

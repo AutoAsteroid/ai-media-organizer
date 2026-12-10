@@ -19,7 +19,7 @@ import {
   Download,
   X,
 } from "lucide-react";
-import { backend, hasWailsBridge, subscribeEvent } from "./lib/bridge";
+import { backend, hasWailsBridge, subscribeEvent, type UpdateCheckResult } from "./lib/bridge";
 import type {
   ApplyBatch,
   ClassifyRequest,
@@ -43,6 +43,10 @@ import { DryRunAndHistoryModal } from "./components/DryRunAndHistoryModal";
 
 export default function App() {
   const [health, setHealth] = useState<SystemHealth | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState("");
+  const updateStatusTimeoutRef = useRef<number | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceDTO[]>([]);
   const [activeWS, setActiveWS] = useState<WorkspaceDTO | null>(null);
   const [view, setView] = useState<WorkspaceViewDTO | null>(null);
@@ -73,6 +77,34 @@ export default function App() {
   const [ffmpegDownload, setFFmpegDownload] = useState<FFmpegDownloadProgress | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+
+  useEffect(() => {
+    if (!hasWailsBridge()) return;
+    void backend().CheckForUpdate(false).then(setUpdateCheck).catch(() => {
+      setUpdateCheck({ appVersion: "dev", updateAvailable: false, latestVersion: "", releaseUrl: "" });
+    });
+  }, []);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    setUpdateBusy(true);
+    setUpdateStatus("");
+    try {
+      const result = await backend().CheckForUpdate(true);
+      setUpdateCheck(result);
+      setUpdateStatus(result.updateAvailable ? "Update available" : "Up to date");
+    } catch {
+      setUpdateStatus("Offline / check failed");
+    } finally {
+      setUpdateBusy(false);
+      if (updateStatusTimeoutRef.current !== null) {
+        window.clearTimeout(updateStatusTimeoutRef.current);
+      }
+      updateStatusTimeoutRef.current = window.setTimeout(() => {
+        setUpdateStatus("");
+        updateStatusTimeoutRef.current = null;
+      }, 3500);
+    }
+  }, []);
   const [lastSavedBatch, setLastSavedBatch] = useState<ApplyBatch | null>(null);
   const [selectedModelID, setSelectedModelID] = useState("ViT-B-32");
   const selectedModelIDRef = useRef("ViT-B-32");
@@ -665,6 +697,11 @@ export default function App() {
       <main className="flex-1 overflow-hidden">
         {!activeWS ? (
           <WorkspaceHome
+            updateCheck={updateCheck}
+            updateBusy={updateBusy}
+            updateStatus={updateStatus}
+            onCheckForUpdates={handleCheckForUpdates}
+            onOpenUpdate={(url) => window.runtime?.BrowserOpenURL(url)}
             workspaces={workspaces}
             onOpenWorkspace={handleOpenWorkspace}
             onNewWorkspace={() => {

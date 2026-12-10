@@ -29,6 +29,7 @@ import type {
 } from "../types/api";
 
 interface WailsServiceBinding {
+  CheckForUpdate(force: boolean): Promise<UpdateCheckResult>;
   PickDirectory(title: string): Promise<string>;
   EnsureSidecarStarted(): Promise<SidecarStatus>;
   BootstrapSidecar(allowInstall: boolean): Promise<SidecarStatus>;
@@ -84,6 +85,13 @@ interface WailsServiceBinding {
   AssignTimelineCluster(workspaceID: string, mediaIDs: string[], folderID: string, newFolderName: string): Promise<WorkspaceViewDTO>;
 }
 
+export interface UpdateCheckResult {
+  appVersion: string;
+  updateAvailable: boolean;
+  latestVersion: string;
+  releaseUrl: string;
+}
+
 declare global {
   interface Window {
     go?: {
@@ -93,6 +101,7 @@ declare global {
     };
     runtime?: {
       EventsOn(eventName: string, callback: (data: unknown) => void): () => void;
+      BrowserOpenURL(url: string): void;
     };
   }
 }
