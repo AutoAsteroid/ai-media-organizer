@@ -354,10 +354,12 @@ export function DuplicatesTab({
                   return (
                     <div
                       key={m.media_id}
-                      onClick={() => queue === "needs_review"
+                      onClick={() => m.is_destination_existing
+                        ? undefined
+                        : queue === "needs_review"
                         ? void toggleKeep(g.id, m.media_id, keep)
                         : setSelected(s => s.includes(selectionKey) ? s.filter(x => x !== selectionKey) : [...s, selectionKey])}
-                      className={`cursor-pointer overflow-hidden rounded-lg border transition ${
+                      className={`${m.is_destination_existing ? "cursor-default" : "cursor-pointer"} overflow-hidden rounded-lg border transition ${
                         selected.includes(selectionKey)
                           ? queue === "needs_review"
                             ? "border-indigo-400 ring-1 ring-indigo-400/60"

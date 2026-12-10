@@ -259,7 +259,9 @@ func TestCopyApplyRenameRelocatesTrackedOutputAndUndoRestoresBothSteps(t *testin
 	if err := r.SetMediaTargetFilename(ctx, "tracked-copy", "renamed.jpg"); err != nil {
 		t.Fatal(err)
 	}
-	secondPlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeCopy})
+	// Re-applying in Move mode must relocate the prior output, even though the
+	// original source remains available from the first Copy.
+	secondPlan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{Mode: db.ApplyModeMove})
 	if err != nil || len(secondPlan.Operations) != 1 {
 		t.Fatalf("second PlanApply: plan=%+v err=%v", secondPlan, err)
 	}
@@ -272,7 +274,7 @@ func TestCopyApplyRenameRelocatesTrackedOutputAndUndoRestoresBothSteps(t *testin
 		t.Fatalf("expected sidecar to move from prior output path, got %+v", planned.Companions)
 	}
 	second, err := fsops.ExecuteApply(ctx, r, secondPlan, nil)
-	if err != nil || second.Failed != 0 || second.Batch.ApplyMode != string(db.ApplyModeCopy) {
+	if err != nil || second.Failed != 0 || second.Batch.ApplyMode != string(db.ApplyModeMove) {
 		t.Fatalf("second ExecuteApply: result=%+v err=%v", second, err)
 	}
 	if _, err := os.Stat(firstOutput); !os.IsNotExist(err) {

@@ -101,6 +101,70 @@ func executePlannedOps(
 	ops []PlannedOp,
 	progressFn func(ExecProgress),
 ) (BatchResult, error) {
+	// The preview can become stale while the user reviews it. Re-resolve every
+	// destination in source-path order immediately before execution so new files
+	// cannot be overwritten and the executed names remain deterministic.
+	sort.SliceStable(ops, func(i, j int) bool {
+		sourceI, sourceJ := ops[i].sortSourcePath, ops[j].sortSourcePath
+		if sourceI == "" {
+			sourceI = ops[i].SrcPath
+		}
+		if sourceJ == "" {
+			sourceJ = ops[j].SrcPath
+		}
+		return sourceI < sourceJ
+	})
+	applySources := make(map[string]struct{}, len(ops)*2)
+	for _, op := range ops {
+		if op.OpType == db.OpCopy {
+			continue
+		}
+		applySources[canonicalPathKey(op.SrcPath)] = struct{}{}
+		for _, companion := range op.Companions {
+			applySources[canonicalPathKey(companion.SrcPath)] = struct{}{}
+		}
+	}
+	reserved := make(map[string]struct{}, len(ops)*2)
+	for i := range ops {
+		op := &ops[i]
+		previousDst := op.DstPath
+		rawDst := op.DstPath
+		if op.CollidedFromPath != "" {
+			rawDst = op.CollidedFromPath
+		}
+		resolved, collided := resolveApplyPath(rawDst, reserved, applySources)
+		op.DstPath = resolved
+		if collided && op.CollidedFromPath == "" {
+			op.CollidedFromPath = rawDst
+		} else if !collided {
+			op.CollidedFromPath = ""
+		}
+		sourceCompanions := FindCompanions(op.SrcPath, nil)
+		for j := range op.Companions {
+			comp := &op.Companions[j]
+			rawComp := comp.DstPath
+			for _, sourceComp := range sourceCompanions {
+				if canonicalPathKey(sourceComp.SrcPath) == canonicalPathKey(comp.SrcPath) {
+					rawComp = companionDstPath(resolved, sourceComp)
+					break
+				}
+			}
+			if comp.CollidedFromPath != "" {
+				// A planned collision path is based on the preview's parent name;
+				// derive its matching name from the final primary destination.
+				if previousDst == resolved {
+					rawComp = comp.CollidedFromPath
+				}
+			}
+			resolvedComp, compCollided := resolveApplyPath(rawComp, reserved, applySources)
+			comp.DstPath = resolvedComp
+			if compCollided {
+				comp.CollidedFromPath = rawComp
+			} else if !compCollided {
+				comp.CollidedFromPath = ""
+			}
+		}
+	}
 	batch, err := r.CreateBatch(ctx, db.ApplyBatch{
 		WorkspaceID:    workspaceID,
 		BatchType:      batchType,

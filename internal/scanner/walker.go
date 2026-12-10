@@ -123,6 +123,7 @@ func DiscoverFiles(ctx context.Context, ws db.Workspace, cfg Config) ([]Discover
 			}
 			return err
 		}
+		markNestedDestination := !isDestExisting && isStrictSubdirectory(ws.DestinationPath, absRoot)
 
 		return filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 			if err := ctx.Err(); err != nil {
@@ -192,7 +193,7 @@ func DiscoverFiles(ctx context.Context, ws db.Workspace, cfg Config) ([]Discover
 				MediaType:             mt,
 				SizeBytes:             info.Size(),
 				ModifiedAt:            info.ModTime().UTC(),
-				IsDestinationExisting: isDestExisting,
+				IsDestinationExisting: isDestExisting || (markNestedDestination && isUnderDir(path, ws.DestinationPath)),
 			})
 			return nil
 		})
@@ -209,6 +210,21 @@ func DiscoverFiles(ctx context.Context, ws db.Workspace, cfg Config) ([]Discover
 		}
 	}
 	return out, nil
+}
+
+func isStrictSubdirectory(candidate, parent string) bool {
+	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(parent) == "" {
+		return false
+	}
+	absCandidate, err := filepath.Abs(candidate)
+	if err != nil {
+		absCandidate = filepath.Clean(candidate)
+	}
+	absParent, err := filepath.Abs(parent)
+	if err != nil {
+		absParent = filepath.Clean(parent)
+	}
+	return canonicalPathKey(absCandidate) != canonicalPathKey(absParent) && isUnderDir(absCandidate, absParent)
 }
 
 func shouldSkipEntry(name, fullPath string, isDir bool, cfg Config) bool {

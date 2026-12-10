@@ -129,10 +129,12 @@ func UndoBatch(
 		}
 
 		status, reason := revertSingleOpWithSource(ctx, r, op, stagedUndoPaths[op.ID])
-		if status == db.OpStatusUndone && op.MediaID != nil && !op.IsCompanion && batch.BatchType == db.BatchTypeApply && batch.ApplyMode == string(db.ApplyModeCopy) {
+		if status == db.OpStatusUndone && op.MediaID != nil && !op.IsCompanion && batch.BatchType == db.BatchTypeApply {
 			if op.OpType == db.OpCopy {
-				if err := r.ClearAssignmentAppliedOutputPath(ctx, *op.MediaID, op.DstPath); err != nil {
-					status, reason = db.OpStatusFailed, err.Error()
+				if batch.ApplyMode == string(db.ApplyModeCopy) {
+					if err := r.ClearAssignmentAppliedOutputPath(ctx, *op.MediaID, op.DstPath); err != nil {
+						status, reason = db.OpStatusFailed, err.Error()
+					}
 				}
 			} else if op.OpType == db.OpMove && op.IsOutputRelocation {
 				if err := r.SetAssignmentAppliedOutputPath(ctx, *op.MediaID, op.SrcPath); err != nil {

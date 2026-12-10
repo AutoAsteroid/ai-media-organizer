@@ -32,7 +32,7 @@ func TestPlanApplyCollisionsAndCompanions(t *testing.T) {
 		}
 	}
 
-	// Pre-existing file on disk in dst/Travel/photo.jpg -> triggers collision (1).
+	// Pre-existing file on disk in dst/Travel/photo.jpg -> triggers collision _1.
 	if err := os.WriteFile(filepath.Join(dst, "Travel", "photo.jpg"), []byte("existing"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -87,18 +87,18 @@ func TestPlanApplyCollisionsAndCompanions(t *testing.T) {
 			plan.TotalFiles, plan.TotalCompanions, len(plan.Collisions), plan.Collisions)
 	}
 
-	// Verify m1 became "photo (1).jpg" + "photo (1).xmp" and m2 became "photo (2).jpg" + "photo (2).aae".
-	if filepath.Base(plan.Operations[0].DstPath) != "photo (1).jpg" {
-		t.Fatalf("expected photo (1).jpg, got %s", plan.Operations[0].DstPath)
+	// Verify sorted paths receive deterministic _1/_2 suffixes, including companions.
+	if filepath.Base(plan.Operations[0].DstPath) != "photo_1.jpg" {
+		t.Fatalf("expected photo_1.jpg, got %s", plan.Operations[0].DstPath)
 	}
-	if filepath.Base(plan.Operations[0].Companions[0].DstPath) != "photo (1).xmp" {
-		t.Fatalf("expected companion photo (1).xmp, got %s", plan.Operations[0].Companions[0].DstPath)
+	if filepath.Base(plan.Operations[0].Companions[0].DstPath) != "photo_1.xmp" {
+		t.Fatalf("expected companion photo_1.xmp, got %s", plan.Operations[0].Companions[0].DstPath)
 	}
-	if filepath.Base(plan.Operations[1].DstPath) != "photo (2).jpg" {
-		t.Fatalf("expected photo (2).jpg, got %s", plan.Operations[1].DstPath)
+	if filepath.Base(plan.Operations[1].DstPath) != "photo_2.jpg" {
+		t.Fatalf("expected photo_2.jpg, got %s", plan.Operations[1].DstPath)
 	}
-	if filepath.Base(plan.Operations[1].Companions[0].DstPath) != "photo (2).aae" {
-		t.Fatalf("expected companion photo (2).aae, got %s", plan.Operations[1].Companions[0].DstPath)
+	if filepath.Base(plan.Operations[1].Companions[0].DstPath) != "photo_2.aae" {
+		t.Fatalf("expected companion photo_2.aae, got %s", plan.Operations[1].Companions[0].DstPath)
 	}
 }
 
@@ -381,7 +381,7 @@ func TestDefaultCopyAndDestToDestAlwaysMove(t *testing.T) {
 	}
 
 	// Re-planning immediately in default Copy mode must recognize ext1 is already synced
-	// and report 0 pending files & 0 collisions instead of creating "ext (1).jpg".
+	// and report 0 pending files & 0 collisions instead of creating "ext_1.jpg".
 	replan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
 	if err != nil {
 		t.Fatalf("replan after apply: %v", err)
@@ -473,7 +473,7 @@ func TestPlanApplyReplanSkipsAutoRenamedCopies(t *testing.T) {
 		t.Fatalf("ExecuteApply initial: %+v err=%v", res1, err)
 	}
 
-	// Re-plan immediately: both 022.jpg and auto-renamed 022 (1).jpg + 022 (1).xmp must be recognized as synced.
+	// Re-plan immediately: both 022.jpg and auto-renamed 022_1.jpg + 022_1.xmp must be recognized as synced.
 	replan, err := fsops.PlanApply(ctx, r, ws, fsops.ApplyOptions{})
 	if err != nil {
 		t.Fatalf("PlanApply after collision copy: %v", err)
@@ -482,7 +482,7 @@ func TestPlanApplyReplanSkipsAutoRenamedCopies(t *testing.T) {
 		t.Fatalf("expected TotalFiles=0 Collisions=0 AlreadySyncedCount=2, got %+v", replan)
 	}
 
-	// Adding a third distinct 022.jpg still collides cleanly into 022 (2).jpg without duplicating mA or mB.
+	// Adding a third distinct 022.jpg still collides cleanly into 022_2.jpg without duplicating mA or mB.
 	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
 		{ID: "mC", WorkspaceID: ws.ID, SourcePath: pC, Filename: "022.jpg", Extension: ".jpg", MediaType: db.MediaTypeImage, SizeBytes: int64(len("third-022-brand-new")), XXHash64: hC, FileModifiedAt: now},
 	}); err != nil {
@@ -498,7 +498,7 @@ func TestPlanApplyReplanSkipsAutoRenamedCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanApply with 3rd file: %v", err)
 	}
-	if plan3.TotalFiles != 1 || plan3.AlreadySyncedCount != 2 || len(plan3.Operations) != 1 || filepath.Base(plan3.Operations[0].DstPath) != "022 (2).jpg" {
-		t.Fatalf("expected only 022 (2).jpg planned with 2 already synced, got %+v", plan3)
+	if plan3.TotalFiles != 1 || plan3.AlreadySyncedCount != 2 || len(plan3.Operations) != 1 || filepath.Base(plan3.Operations[0].DstPath) != "022_2.jpg" {
+		t.Fatalf("expected only 022_2.jpg planned with 2 already synced, got %+v", plan3)
 	}
 }

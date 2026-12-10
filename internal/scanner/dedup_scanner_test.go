@@ -214,3 +214,182 @@ func TestPerceptualClusteringExcludeExactAndSliderRecompute(t *testing.T) {
 		t.Fatalf("expected RecomputePerceptualDuplicates to exclude Quarantined/, got %+v err=%v", afterRecompute, err)
 	}
 }
+
+func TestScanWorkspacePrunesMissingItemsAndPreservesVirtualEdits(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	src := filepath.Join(root, "source")
+	dst := filepath.Join(root, "output")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("Rescan", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptPath := filepath.Join(src, "kept.pdf")
+	if err := os.WriteFile(keptPath, []byte("%PDF-1.4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(src, "moved.pdf")
+	now := time.Now().UTC()
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{
+		{ID: "kept", WorkspaceID: ws.ID, SourcePath: keptPath, Filename: "kept.pdf", Extension: ".pdf", MediaType: db.MediaTypeDocument, SizeBytes: 8, XXHash64: "oldhash", FileModifiedAt: now},
+		{ID: "missing", WorkspaceID: ws.ID, SourcePath: missingPath, Filename: "moved.pdf", Extension: ".pdf", MediaType: db.MediaTypeDocument, SizeBytes: 8, XXHash64: "oldhash", FileModifiedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetMediaTargetFilename(ctx, "kept", "virtual-name.pdf"); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := r.CreateFolder(ctx, db.Folder{WorkspaceID: ws.ID, Name: "Edited Category"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpsertAssignments(ctx, []db.Assignment{{
+		MediaID: "kept", WorkspaceID: ws.ID, FolderID: &folder.ID,
+		Source: db.SourceManual, ProposedRelPath: "Edited Category/virtual-name.pdf", IsLocked: true,
+	}}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := scanner.DefaultConfig(ws.ID)
+	cfg.ExtractVideoKeyframes = false
+	if _, err := scanner.New(r, cfg).ScanWorkspace(ctx, ws); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	items, err := r.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: ws.ID})
+	if err != nil || len(items) != 1 || items[0].ID != "kept" {
+		t.Fatalf("expected only the surviving source item, got items=%+v err=%v", items, err)
+	}
+	if items[0].TargetFilename != "virtual-name.pdf" {
+		t.Fatalf("rescan cleared virtual target filename: %+v", items[0])
+	}
+	assignment, err := r.GetAssignment(ctx, "kept")
+	if err != nil || assignment.FolderID == nil || *assignment.FolderID != folder.ID || assignment.Source != db.SourceManual || !assignment.IsLocked {
+		t.Fatalf("rescan changed virtual category assignment: %+v err=%v", assignment, err)
+	}
+}
+
+func TestScanWorkspacePrunesDeletedDestinationReferences(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	src := filepath.Join(root, "source")
+	dst := filepath.Join(root, "output")
+	for _, dir := range []string{src, dst} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("DeletedReference", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.IndexExistingDest = true
+	if err := r.UpdateWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(dst, "deleted.pdf")
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{{
+		ID: "deleted-reference", WorkspaceID: ws.ID, SourcePath: missingPath,
+		Filename: "deleted.pdf", Extension: ".pdf", MediaType: db.MediaTypeDocument,
+		SizeBytes: 8, XXHash64: "oldhash", IsDestinationExisting: true, FileModifiedAt: time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := scanner.DefaultConfig(ws.ID)
+	cfg.ExtractVideoKeyframes = false
+	if _, err := scanner.New(r, cfg).ScanWorkspace(ctx, ws); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	items, err := r.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: ws.ID})
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected deleted destination reference to be pruned, got items=%+v err=%v", items, err)
+	}
+}
+
+func TestScanWorkspacePreservesReferencesWhenDestinationRootUnavailable(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	src := filepath.Join(root, "source")
+	dst := filepath.Join(root, "unmounted-output")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("UnavailableDestination", []string{src}, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.IndexExistingDest = true
+	if err := r.UpdateWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(dst, "not-visible.pdf")
+	if err := r.UpsertMediaItems(ctx, []db.MediaItem{{
+		ID: "unavailable-reference", WorkspaceID: ws.ID, SourcePath: missingPath,
+		Filename: "not-visible.pdf", Extension: ".pdf", MediaType: db.MediaTypeDocument,
+		SizeBytes: 8, XXHash64: "oldhash", IsDestinationExisting: true, FileModifiedAt: time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := scanner.DefaultConfig(ws.ID)
+	cfg.ExtractVideoKeyframes = false
+	if _, err := scanner.New(r, cfg).ScanWorkspace(ctx, ws); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	if _, err := r.GetMediaItem(ctx, "unavailable-reference"); err != nil {
+		t.Fatalf("unavailable destination root caused reference pruning: %v", err)
+	}
+}
+
+func TestScanWorkspaceKeepsInPlaceItemsAsSourceItems(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := repo.New(store)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "in-place.pdf"), []byte("%PDF-1.4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.CreateWorkspace(ctx, repo.DefaultWorkspace("InPlace", []string{root}, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.IndexExistingDest = true
+	if err := r.UpdateWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	cfg := scanner.DefaultConfig(ws.ID)
+	cfg.ExtractVideoKeyframes = false
+	if _, err := scanner.New(r, cfg).ScanWorkspace(ctx, ws); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	items, err := r.ListMediaItems(ctx, db.MediaFilter{WorkspaceID: ws.ID})
+	if err != nil || len(items) != 1 || items[0].IsDestinationExisting {
+		t.Fatalf("expected in-place scanned file to remain a source item, got items=%+v err=%v", items, err)
+	}
+}

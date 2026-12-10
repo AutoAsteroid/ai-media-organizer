@@ -217,11 +217,19 @@ func (s *Scanner) ScanWorkspace(ctx context.Context, ws db.Workspace) (ScanResul
 		if _, ok := seenPaths[canonicalPathKey(prev.SourcePath)]; ok {
 			continue
 		}
-		if !isUnderWorkspaceRoots(prev.SourcePath, ws) {
-			_ = s.repo.UpdateMediaStatus(ctx, prev.ID, db.MediaStatusMissing)
+		if _, statErr := os.Stat(prev.SourcePath); os.IsNotExist(statErr) {
+			if !scanRootAvailableForPath(prev.SourcePath, ws) {
+				continue
+			}
+			if err := s.repo.DeleteMediaItem(ctx, prev.ID); err != nil {
+				return res, fmt.Errorf("scanner: prune missing media %q: %w", prev.SourcePath, err)
+			}
 			continue
 		}
-		if _, statErr := os.Stat(prev.SourcePath); os.IsNotExist(statErr) {
+		if prev.IsDestinationExisting {
+			continue
+		}
+		if !isUnderWorkspaceRoots(prev.SourcePath, ws) {
 			_ = s.repo.UpdateMediaStatus(ctx, prev.ID, db.MediaStatusMissing)
 		}
 	}
@@ -389,4 +397,26 @@ func isUnderWorkspaceRoots(filePath string, ws db.Workspace) bool {
 		}
 	}
 	return false
+}
+
+// scanRootAvailableForPath prevents missing-file pruning when its containing
+// configured source or indexed destination root is unavailable (for example, an
+// unmounted volume). A root must still exist as a directory before we infer that
+// a child file was deleted.
+func scanRootAvailableForPath(filePath string, ws db.Workspace) bool {
+	roots := append([]string(nil), ws.SourcePaths...)
+	if ws.IndexExistingDest && ws.DestinationPath != "" {
+		roots = append(roots, ws.DestinationPath)
+	}
+	var bestRoot string
+	for _, root := range roots {
+		if isUnderDir(filePath, root) && len(root) > len(bestRoot) {
+			bestRoot = root
+		}
+	}
+	if bestRoot == "" {
+		return false
+	}
+	info, err := os.Stat(bestRoot)
+	return err == nil && info.IsDir()
 }

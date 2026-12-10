@@ -49,6 +49,7 @@ type PlannedCompanion struct {
 
 // PlannedOp represents a single media file operation computed by PlanApply.
 type PlannedOp struct {
+	sortSourcePath     string
 	MediaID            string             `json:"media_id"`
 	OpType             db.OpType          `json:"op_type,omitempty"`
 	IsRename           bool               `json:"is_rename"`
@@ -232,11 +233,9 @@ func PlanApply(
 		}
 		applySource := it.SourcePath
 		usingAppliedOutput := false
-		if mode == db.ApplyModeCopy {
-			if outputPath, ok := validAppliedOutputPath(it, a); ok {
-				applySource = outputPath
-				usingAppliedOutput = true
-			}
+		if outputPath, ok := validAppliedOutputPath(it, a); ok {
+			applySource = outputPath
+			usingAppliedOutput = true
 		}
 		if _, err := os.Stat(applySource); err != nil {
 			continue
@@ -307,11 +306,9 @@ func PlanApply(
 		// batch failures on Apply.
 		applySource := it.SourcePath
 		usingAppliedOutput := false
-		if mode == db.ApplyModeCopy {
-			if outputPath, valid := validAppliedOutputPath(it, a); valid {
-				applySource = outputPath
-				usingAppliedOutput = true
-			}
+		if outputPath, valid := validAppliedOutputPath(it, a); valid {
+			applySource = outputPath
+			usingAppliedOutput = true
 		}
 		if _, statErr := os.Stat(applySource); statErr != nil {
 			plan.MissingSources = append(plan.MissingSources, MissingSourceInfo{
@@ -403,6 +400,7 @@ func PlanApply(
 		}
 
 		op := PlannedOp{
+			sortSourcePath:     it.SourcePath,
 			MediaID:            it.ID,
 			OpType:             opType,
 			IsRename:           isRename,
@@ -526,6 +524,7 @@ func PlanQuarantine(
 		}
 
 		op := PlannedOp{
+			sortSourcePath: it.SourcePath,
 			MediaID:        it.ID,
 			SrcPath:        it.SourcePath,
 			DstPath:        resolvedDst,
@@ -569,7 +568,7 @@ func PlanQuarantine(
 }
 
 // resolveUniquePath checks both existing files on disk and the in-memory reserved
-// set, returning candidate (or "stem (1).ext", "stem (2).ext", ...) and whether
+// set, returning candidate (or "stem_1.ext", "stem_2.ext", ...) and whether
 // a collision occurred.
 func resolveUniquePath(dstPath string, reserved map[string]struct{}) (string, bool) {
 	dir := filepath.Dir(dstPath)
@@ -589,7 +588,7 @@ func resolveUniquePath(dstPath string, reserved map[string]struct{}) (string, bo
 			return cand, collided
 		}
 		collided = true
-		cand = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
+		cand = filepath.Join(dir, fmt.Sprintf("%s_%d%s", stem, idx, ext))
 	}
 }
 
@@ -612,7 +611,7 @@ func resolveApplyPath(dstPath string, reserved, sourcesBeingApplied map[string]s
 			return candidate, collided
 		}
 		collided = true
-		candidate = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
+		candidate = filepath.Join(dir, fmt.Sprintf("%s_%d%s", stem, idx, ext))
 	}
 }
 
@@ -654,13 +653,12 @@ func isAlreadySyncedCopyTarget(
 	stem := strings.TrimSuffix(base, ext)
 	companions := FindCompanions(it.SourcePath, compExts)
 
-	// Walk both the primary destination name and any prior auto-renamed "(1)", "(2)"
-	// slots on disk so re-planning after a Copy batch recognizes files that collided
-	// on their first Apply instead of creating another "(2)" copy.
+	// Walk primary and prior auto-renamed slots so a re-plan recognizes files
+	// copied after a collision instead of creating another copy.
 	for idx := 0; ; idx++ {
 		cand := rawDst
 		if idx > 0 {
-			cand = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, idx, ext))
+			cand = filepath.Join(dir, fmt.Sprintf("%s_%d%s", stem, idx, ext))
 		}
 		candKey := canonicalPathKey(cand)
 		_, inPlan := reserved[candKey]
